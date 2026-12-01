@@ -4,17 +4,15 @@ An experimental, source-available macOS virtual machine app and CLI for Apple si
 Windows 11 ARM64 is the main development goal. ARM64 Linux uses Apple’s
 Virtualization framework. This repository contains the **source-only alpha**.
 
-Source builds require **Xcode 27 with the macOS 27 SDK and Swift 6.4**.
-The app and CLI target macOS 14. The optional Windows runtime has its own
-minimum macOS version.
+We plan to offer the official **prebuilt macOS app** as an installable bundle
+for a **one-time purchase**.
 
 ## License and distribution
 
 You can download, modify, and build macOpenVM under the
 [macOpenVM Source License](LICENSE). You can also share source and patches
 under those terms. Distributing compiled macOpenVM builds requires written
-permission from the copyright holders. The official prebuilt macOS app is
-planned as a one-time purchase.
+permission from the copyright holders.
 
 [NOTICE](NOTICE) lists separately licensed code and components. Revisions
 published under [Apache 2.0](https://github.com/alexanderisgood/macOpenVM/blob/baea3b7899e9abf013525ee72e97354d184a94d5/LICENSE)
@@ -68,8 +66,6 @@ provides the ARM64X package for the matching wire protocol 2 host.
 The accelerated Guest Tools profile packages this signed driver when building
 with the required inputs; it is different from the VirtIO GPU 2D package.
 Graphics remains experimental, with rendering and live-resize issues still open.
-The public source build does not include the complete Windows host runtime or
-Windows itself; it is not yet a turnkey Windows VM download.
 
 ## Storage and setup defaults
 
@@ -89,8 +85,9 @@ installer. Guest free space is not the same as physical space reclaimed on the M
 
 ## Build and check
 
-Select the full Xcode installation, confirm its SDK is version 27, and have
-Python 3 available. Run these commands from the source directory.
+Use **Xcode 27 with the macOS 27 SDK and Swift 6.4**. The checks also use Python 3.
+The app and CLI target macOS 14. The optional Windows runtime has its own
+minimum macOS version. Run these commands from the source directory.
 
 ```sh
 xcrun --sdk macosx --show-sdk-version
@@ -101,9 +98,8 @@ xcrun swift --version
 ```
 
 SwiftPM builds the `macOpenVMDesktop` and `macopenvm` executables. The last command
-prints their output directory. Running VMs requires a build signed with the
-virtualization entitlement. Native guest and hardware tests have separate
-prerequisites.
+prints their output directory. Assembling a macOS app bundle and signing it with
+the virtualization entitlement are separate steps.
 
 The December 1 source update passed the local source checks on Apple silicon
 with Xcode 27.2, including Swift and Python tests, formatting, and verification
