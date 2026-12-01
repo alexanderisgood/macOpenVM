@@ -16,7 +16,7 @@ import Virtualization
     guard HostProbe.hasVirtualizationEntitlement() else {
       throw VMError(
         .missingEntitlement, "The application lacks its virtualization entitlement.",
-        recovery: "Use the signed development app or CLI from scripts/build.sh.")
+        recovery: "Use an app or CLI signed with the virtualization entitlement.")
     }
     guard VZVirtualMachine.isSupported else {
       throw VMError(

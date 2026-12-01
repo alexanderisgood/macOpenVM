@@ -30,10 +30,10 @@ jobs:
         env:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: 1
         run: ./scripts/swift.sh test --skip-build --jobs 2 --filter RuntimeIPCTests
-      - name: Debug bundle and signatures
-        run: ./scripts/build.sh debug
-      - name: Release bundle and signatures
-        run: ./scripts/build.sh release
+      - name: Debug and release compilation
+        run: |
+          ./scripts/swift.sh build --configuration debug --jobs "$MACOPENVM_BUILD_JOBS"
+          ./scripts/swift.sh build --configuration release --jobs "$MACOPENVM_BUILD_JOBS"
       - name: Guest and hardware gates
         run: echo 'SKIP real guest/UI/device tests; private runtime, OS media and interactive hardware are not supplied. Source CI does not qualify Windows acceleration, HDR or FPS.'
   linux-agent:

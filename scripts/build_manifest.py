@@ -16,7 +16,7 @@ import tempfile
 
 SOURCE_DIRECTORIES = ("App", "Backends", "CLI", "Core", "Storage", "RuntimeIPC", "GuestAgent")
 SOURCE_PATTERNS = ("*.swift", "*.c", "*.h", "*.m", "*.mm", "*.modulemap")
-RECIPE_FILES = ("Package.swift", "scripts/build.sh", "scripts/swift.sh", "scripts/build_manifest.py",
+RECIPE_FILES = ("Package.swift", "scripts/swift.sh", "scripts/build_manifest.py",
                 "packaging/virtualization.entitlements", "packaging/PrivacyInfo.xcprivacy", "LICENSE", "NOTICE", "dependencies.json",
                 "LICENSES/patches/licenses/Apache-2.0-original-project.txt",
                 "scripts/build-guest-tools.py", "scripts/package-guest-tools.py", "packaging/guest-tools-pins.json",

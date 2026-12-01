@@ -45,7 +45,7 @@ public final class AppleVirtualMachine: NSObject, MachineBackend,
     guard HostProbe.hasVirtualizationEntitlement() else {
       throw VMError(
         .missingEntitlement, "The executable lacks its virtualization entitlement.",
-        recovery: "Run scripts/build.sh and use its signed application or CLI.")
+        recovery: "Use an app or CLI signed with the virtualization entitlement.")
     }
     guard VZVirtualMachine.isSupported else {
       throw VMError(

@@ -85,7 +85,7 @@ class BuildProvenance(unittest.TestCase):
             verify_current_cli(self.root, self.manifest)
 
     def test_source_and_recipe_edits_require_rebuild(self):
-        for relative in ("CLI/Main.swift", "scripts/build.sh", "packaging/virtualization.entitlements"):
+        for relative in ("CLI/Main.swift", "scripts/swift.sh", "packaging/virtualization.entitlements"):
             path = self.root / relative; original = path.read_bytes()
             path.write_bytes(original + b" edited")
             with self.assertRaisesRegex(ValueError, "changed; rebuild"):

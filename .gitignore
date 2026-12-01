@@ -1,5 +1,6 @@
 .build/
 build/
+/scripts/build.sh
 .lab/
 *.macopenvm/
 *.iso

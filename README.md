@@ -96,13 +96,14 @@ Python 3 available. Run these commands from the source directory.
 xcrun --sdk macosx --show-sdk-version
 xcrun swift --version
 ./scripts/check.sh
-./scripts/build.sh debug
-./scripts/build.sh release
+./scripts/swift.sh build --configuration release
+./scripts/swift.sh build --configuration release --show-bin-path
 ```
 
-Build output is `build/macOpenVM.app` and `build/bin/macopenvm`. Development builds
-use ad hoc signing and are not notarized. Native guest and hardware tests have
-separate prerequisites; a skip does not qualify that feature.
+SwiftPM builds the `macOpenVMDesktop` and `macopenvm` executables. The last command
+prints their output directory. Running VMs requires a build signed with the
+virtualization entitlement. Native guest and hardware tests have separate
+prerequisites.
 
 The December 1 source update passed the local source checks on Apple silicon
 with Xcode 27.2, including Swift and Python tests, formatting, and verification
