@@ -1,18 +1,12 @@
 # macOpenVM
 
 An experimental, source-available macOS virtual machine app and CLI for Apple silicon.
-Windows 11 ARM64 is the main development goal; ARM64 Linux uses Apple's native
-Virtualization framework. This is a **source-only alpha**, with incomplete features.
+Windows 11 ARM64 is the main development goal. ARM64 Linux uses Apple’s
+Virtualization framework. This repository contains the **source-only alpha**.
 
-**Build requirement: macOS SDK 27 and Swift 6.4 (Xcode 27 or Command Line Tools 27).**
-The macOS 14 deployment target is separate from the build SDK requirement.
-Local development used Command Line Tools 27, macOS SDK 27 and Swift 6.4. CI
-targets an ARM64 Xcode 27 runner; see the [current checks](https://github.com/alexanderisgood/macOpenVM/actions/workflows/ci.yml).
-
-![Private Windows development VM over VNC](docs/images/windows-development.jpg)
-
-*Private Windows development VM using VNC. Its required runtime and driver
-binaries are not included. This screenshot is not an FPS benchmark or HDR proof.*
+Source builds require **Xcode 27 with the macOS 27 SDK and Swift 6.4**.
+The app and CLI target macOS 14. The optional Windows runtime has its own
+minimum macOS version.
 
 ## License and distribution
 
@@ -30,14 +24,24 @@ remain available under those terms.
 
 The repository contains the original Swift app and CLI, lifecycle and storage
 code, a VM library, input and display handling, generated protocols, and tests.
-Linux boot and desktop experiments have run locally. Windows has run in a private
-development environment, but its pinned runtime is not reproducible from this
-public source snapshot.
+The native Linux backend has booted Alpine and run the Ubuntu desktop.
+Windows 11 ARM64 development builds have run with hardware-accelerated Direct3D 11.
 
-The source tree contains no operating-system media, VM data, firmware, driver
-binaries, build products or private Windows runtime. Windows HDR is unavailable.
-The included HDR host code is an inactive foundation. Sustained 120 FPS,
-near-native performance and FPS-neutral sharpening are not qualified.
+Running Windows requires an ARM64 Windows installation image, a compatible QEMU
+runtime, and matching guest drivers. The
+[Windows runtime packager](scripts/package-windows-runtime.py) prepares an
+optional runtime for a local app bundle. Builds with Microsoft ARM64 firmware
+defaults can enable Secure Boot from a stopped VM’s settings.
+
+## Windows graphics performance
+
+- **Counter-Strike 2.** The project owner reported **80–90 FPS** at roughly
+  **2500 × 1800** during an informal play session in a Windows development VM.
+- **Direct3D 11 display test.** On an M5 Pro, the Mac host recorded about
+  **120 distinct frames per second** over eight seconds at **3456 × 2234**
+  with the signed VirtIO v0.6 candidate driver. This measured frames received by
+  the host during a synthetic workload.
+  [Test source](Benchmarks/WindowsD3D11Readback.c)
 
 ## Windows 11 ARM64 guest drivers
 
@@ -70,8 +74,12 @@ Windows itself; it is not yet a turnkey Windows VM download.
 ## Storage and setup defaults
 
 New Windows VMs use host-sized CPU and memory recommendations and a **128 GiB
-sparse disk limit**. The limit is not preallocated space; existing VMs keep their
-saved sizes. **Customize hardware** exposes the manual controls.
+sparse disk limit**. The disk file grows as Windows writes data.
+**Customize hardware** exposes the manual controls.
+
+Use **Machine → Expand Storage** while a VM is stopped. The **Use Added Space
+in Windows** guide explains how to extend a Windows volume or create a separate
+drive in the added space.
 
 Guest Tools' **Save disk space** option turns off Windows hibernation and Fast
 Startup and asks Windows to reclaim unused disk blocks. It preserves paging,
@@ -81,8 +89,8 @@ installer. Guest free space is not the same as physical space reclaimed on the M
 
 ## Build and check
 
-Select the intended Xcode or Command Line Tools installation, confirm its SDK
-is version 27, and have Python 3 available. From this source directory:
+Select the full Xcode installation, confirm its SDK is version 27, and have
+Python 3 available. Run these commands from the source directory.
 
 ```sh
 xcrun --sdk macosx --show-sdk-version
@@ -96,10 +104,10 @@ Build output is `build/macOpenVM.app` and `build/bin/macopenvm`. Development bui
 use ad hoc signing and are not notarized. Native guest and hardware tests have
 separate prerequisites; a skip does not qualify that feature.
 
-The clean public source copy passed 1,319 Swift tests on Apple silicon with
-CLT 27/SDK 27/Swift 6.4. Strict formatting, generated protocol/SPDX checks, 33 portable benchmark tests
-and signed debug/release bundles also passed. See the [hosted checks](https://github.com/alexanderisgood/macOpenVM/actions/workflows/ci.yml) for current CI results.
-Older compiler/toolchain support is unqualified for this alpha.
+The December 1 source update passed the local source checks on Apple silicon
+with Xcode 27.2, including Swift and Python tests, formatting, and verification
+of the generated protocol and SPDX inventory.
+[Hosted checks](https://github.com/alexanderisgood/macOpenVM/actions/workflows/ci.yml)
 
 ## Contribute
 
