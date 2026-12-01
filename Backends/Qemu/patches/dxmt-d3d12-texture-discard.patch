@@ -1,0 +1,74 @@
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -1176,7 +1176,70 @@
+   };
+ 
+   void STDMETHODCALLTYPE DiscardResource(ID3D12Resource *pResource, const D3D12_DISCARD_REGION *pRegion) {
+-    // do nothing for now
++#ifdef DXMT_NATIVE
++    if (!pResource || !allocator_ || FAILED(recording_status_) || encoder_count != std::numeric_limits<size_t>::max() ||
++        allocator_->type_ != D3D12_COMMAND_LIST_TYPE_DIRECT)
++      return;
++    const auto desc = pResource->GetDesc();
++    const bool depth = (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0;
++    if (!(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) && !depth)
++      return;
++    auto &texture = static_cast<MTLD3D12Resource *>(pResource)->texture;
++    if (!texture || desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
++      return;
++    if (pRegion && pRegion->NumRects) {
++      // Keep pixels outside partial rectangles. Discarded contents are unspecified.
++      allocator_->InvalidateCurrentPass();
++      return;
++    }
++    const UINT mips = texture->miplevelCount(), layers = texture->arrayLength();
++    if (!mips || mips > 16 || !layers)
++      return;
++    const UINT subresourcesPerPlane = mips * layers;
++    const UINT total = subresourcesPerPlane * getPlanarCount(texture->pixelFormat());
++    const UINT first = pRegion ? pRegion->FirstSubresource : 0;
++    const UINT count = pRegion ? pRegion->NumSubresources : total;
++    if (first > total || count > total - first) {
++      recording_status_ = E_INVALIDARG;
++      return;
++    }
++    constexpr size_t bytesPerPass = sizeof(ClearEncoderData) + alignof(ClearEncoderData) - 1;
++    if (allocator_->cpu_heap_offset_ >= kCPUHeapSize ||
++        count > (kCPUHeapSize - 1 - allocator_->cpu_heap_offset_) / bytesPerPass) {
++      recording_status_ = E_OUTOFMEMORY;
++      return;
++    }
++    // A full clear initializes Metal metadata when a placed attachment becomes active again.
++    allocator_->InvalidateCurrentPass();
++    for (UINT i = first; i < first + count; ++i) {
++      const UINT withinPlane = i % subresourcesPerPlane;
++      const UINT mip = withinPlane % mips, layer = withinPlane / mips;
++      TextureViewDescriptor view{};
++      view.format = texture->pixelFormat();
++      view.type = texture->textureType();
++      view.firstMiplevel = mip;
++      view.miplevelCount = 1;
++      view.firstArraySlice = layer;
++      view.arraySize = 1;
++      auto &attachment = texture->view(texture->createView(view));
++      if (!attachment.texture) {
++        recording_status_ = E_FAIL;
++        return;
++      }
++      auto *clear = allocator_->AllocatePass<ClearEncoderData>();
++      clear->type = EncoderType::Clear;
++      clear->attachment = attachment;
++      clear->clear_dsv = depth ? (i >= subresourcesPerPlane ? D3D12_CLEAR_FLAG_STENCIL : D3D12_CLEAR_FLAG_DEPTH) : 0;
++      if (depth)
++        clear->depth_stencil = {1.0f, 0};
++      else
++        clear->color = {0, 0, 0, 0};
++      clear->width = std::max(1u, texture->width() >> mip);
++      clear->height = std::max(1u, texture->height() >> mip);
++      clear->array_length = 1;
++      allocator_->InvalidateCurrentPass();
++    }
++#endif
+   };
+ 
+   void STDMETHODCALLTYPE

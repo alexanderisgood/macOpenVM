@@ -1,0 +1,533 @@
+--- a/src/dxmt/dxmt_command_queue.cpp
++++ b/src/dxmt/dxmt_command_queue.cpp
+@@ -247,12 +247,12 @@
+       chunk.attached_cmdbuf.waitUntilCompleted();
+       status = chunk.attached_cmdbuf.status();
+     }
+-    if (status == WMTCommandBufferStatusError) {
++    if (unlikely(status == WMTCommandBufferStatusError)) {
+       ERR("Device error at frame ", chunk.frame_, ": ", chunk.attached_cmdbuf.error().description().getUTF8String());
+-    }
+-    if (auto logs = chunk.attached_cmdbuf.logs()) {
+-      for (auto &log : logs.elements()) {
+-        ERR("Frame ", chunk.frame_, ": ", log.description().getUTF8String());
++      if (auto logs = chunk.attached_cmdbuf.logs()) {
++        for (auto &log : logs.elements()) {
++          ERR("Frame ", chunk.frame_, ": ", log.description().getUTF8String());
++        }
+       }
+     }
+ 
+--- a/src/dxmt/dxmt_deptrack.cpp
++++ b/src/dxmt/dxmt_deptrack.cpp
+@@ -290,25 +290,83 @@
+     accessible_fences.set(cursor);
+     accessible_fences.merge(summary_[cursor % kParityLane]);
+     if (!accessible_fences.contains(full_fences)) {
+-      FenceSet active = accessible_fences.unionOf(full_fences);
+-      active.unset(limit);
+-      active.unset(cursor);
+-      if (!active.intersectedWith(summary_nonempty_)) {
+-        FenceSet rem = full_fences;
+-        rem.subtract(accessible_fences);
+-        rem.unset(limit);
+-        minimal_fences.merge(rem);
+-      } else {
+-        for (--cursor; cursor > limit; --cursor) {
+-          if (!accessible_fences.test(cursor)) {
+-            if (!full_fences.test(cursor))
+-              continue;
+-            minimal_fences.set(cursor);
+-            accessible_fences.set(cursor);
+-          }
+-          accessible_fences.merge(summary_[cursor % kParityLane]);
+-          if (accessible_fences.contains(full_fences))
++      const uint64_t ne_all = summary_nonempty_.lanesAt(0) & summary_nonempty_.lanesAt(1) &
++                              summary_nonempty_.lanesAt(2) & summary_nonempty_.lanesAt(3);
++      bool handled_fast = false;
++      if (__builtin_expect(ne_all != kAllLaneMask, 0)) {
++        FenceSet active = accessible_fences.unionOf(full_fences);
++        active.unset(limit);
++        active.unset(cursor);
++        if (!active.intersectedWith(summary_nonempty_)) {
++          FenceSet rem = full_fences;
++          rem.subtract(accessible_fences);
++          rem.unset(limit);
++          minimal_fences.merge(rem);
++          handled_fast = true;
++        }
++      }
++      if (!handled_fast) {
++        --cursor;
++        uint64_t a0 = accessible_fences.lanesAt(0), a1 = accessible_fences.lanesAt(1),
++                 a2 = accessible_fences.lanesAt(2), a3 = accessible_fences.lanesAt(3);
++        const uint64_t f0 = full_fences.lanesAt(0), f1 = full_fences.lanesAt(1),
++                       f2 = full_fences.lanesAt(2), f3 = full_fences.lanesAt(3);
++
++        auto scan_word = [&]<unsigned P>(const FenceSet *sum_base, int hi_lane, int lo_lane,
++                                         uint64_t word_mask) -> bool {
++          uint64_t &ap = (P == 0) ? a0 : (P == 1) ? a1 : (P == 2) ? a2 : a3;
++          const uint64_t fp = (P == 0) ? f0 : (P == 1) ? f1 : (P == 2) ? f2 : f3;
++          if (((ap | fp) & word_mask) == 0)
++            return false;
++          uint64_t mp = 0;
++          uint64_t bit = 1ull << hi_lane;
++          for (int lane = hi_lane; lane >= lo_lane; --lane, bit >>= 1) {
++            if (!(ap & bit)) {
++              if (!(fp & bit))
++                continue;
++              mp |= bit;
++              ap |= bit;
++            }
++            const FenceSet &s = sum_base[lane];
++            if constexpr (P == 0) {
++              a0 |= s.lanesAt(0); a1 |= s.lanesAt(1); a2 |= s.lanesAt(2); a3 |= s.lanesAt(3);
++            } else if constexpr (P == 1) {
++              a1 |= s.lanesAt(1); a0 |= s.lanesAt(0); a2 |= s.lanesAt(2); a3 |= s.lanesAt(3);
++            } else if constexpr (P == 2) {
++              a2 |= s.lanesAt(2); a0 |= s.lanesAt(0); a1 |= s.lanesAt(1); a3 |= s.lanesAt(3);
++            } else {
++              a3 |= s.lanesAt(3); a0 |= s.lanesAt(0); a1 |= s.lanesAt(1); a2 |= s.lanesAt(2);
++            }
++            if (((f0 & ~a0) | (f1 & ~a1) | (f2 & ~a2) | (f3 & ~a3)) == 0) {
++              if (mp)
++                minimal_fences.orLanesAt(P, mp);
++              return true;
++            }
++          }
++          if (mp)
++            minimal_fences.orLanesAt(P, mp);
++          return false;
++        };
++
++        while (cursor > limit) {
++          const unsigned p = (unsigned)PARITY(cursor);
++          const int hi_lane = (int)LANE(cursor);
++          const EncoderId word_base = cursor - (unsigned)hi_lane;
++          const bool last_word = (word_base <= limit);
++          const int lo_lane = last_word ? (int)LANE(limit) + 1 : 0;
++          const uint64_t lo_mask = last_word ? (~1ull << LANE(limit)) : ~0ull;
++          const uint64_t word_mask = (kAllLaneMask >> (kLane - 1 - (unsigned)hi_lane)) & lo_mask;
++          const FenceSet *const sum_base = &summary_[p << kLog2Lane];
++          bool done = false;
++          switch (p) {
++          case 0: done = scan_word.template operator()<0>(sum_base, hi_lane, lo_lane, word_mask); break;
++          case 1: done = scan_word.template operator()<1>(sum_base, hi_lane, lo_lane, word_mask); break;
++          case 2: done = scan_word.template operator()<2>(sum_base, hi_lane, lo_lane, word_mask); break;
++          default: done = scan_word.template operator()<3>(sum_base, hi_lane, lo_lane, word_mask); break;
++          }
++          if (done || last_word)
+             break;
++          cursor = word_base - 1;
+         }
+       }
+     }
+--- a/src/dxmt/dxmt_deptrack.hpp
++++ b/src/dxmt/dxmt_deptrack.hpp
+@@ -83,6 +83,7 @@
+   }
+ 
+   constexpr LaneStorage lanesAt(unsigned parity) const { return storage_[parity]; }
++  constexpr void orLanesAt(unsigned parity, LaneStorage bits) { storage_[parity] |= bits; }
+ 
+   constexpr bool
+   testAndSet(EncoderId id) {
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -509,11 +509,46 @@
+ 
+ static pthread_once_t rpd_key_once = PTHREAD_ONCE_INIT;
+ static pthread_key_t rpd_key;
++static _Atomic bool rpd_key_ready = false;
+ static _Thread_local obj_handle_t tls_fresh_render_encoder = 0;
+ 
++struct cached_rpd_color {
++  MTLRenderPassColorAttachmentDescriptor *att;
++  bool valid;
++  uint32_t level;
++  uint32_t slice;
++  uint32_t depth_plane;
++  uint32_t load_action;
++  uint32_t store_action;
++  double clear_r, clear_g, clear_b, clear_a;
++  bool has_clear;
++  uint32_t resolve_level;
++  uint32_t resolve_slice;
++  uint32_t resolve_depth_plane;
++  bool has_resolve_params;
++};
++
+ struct cached_rpd {
+   MTLRenderPassDescriptor *descriptor;
++  struct cached_rpd_color colors[8];
++  MTLRenderPassDepthAttachmentDescriptor *depth_att;
++  MTLRenderPassStencilAttachmentDescriptor *stencil_att;
++  bool depth_valid;
++  uint32_t depth_level, depth_slice, depth_plane, depth_load, depth_store;
++  double depth_clear;
++  bool depth_has_clear;
++  bool stencil_valid;
++  uint32_t stencil_level, stencil_slice, stencil_plane, stencil_load, stencil_store;
++  uint32_t stencil_clear;
++  bool stencil_has_clear;
++  bool pass_valid;
++  uint32_t default_raster_sample_count;
++  uint32_t render_target_array_length;
++  uint32_t render_target_height;
++  uint32_t render_target_width;
+   bool had_tile;
++  uint32_t tile_width;
++  uint32_t tile_height;
+ };
+ 
+ static void
+@@ -528,16 +563,23 @@
+ static void
+ rpd_key_init(void) {
+   pthread_key_create(&rpd_key, rpd_key_destructor);
++  atomic_store_explicit(&rpd_key_ready, true, memory_order_release);
+ }
+ 
+-static struct cached_rpd *
++static inline struct cached_rpd *
+ get_cached_rpd(void) {
+-  pthread_once(&rpd_key_once, rpd_key_init);
++  if (__builtin_expect(!atomic_load_explicit(&rpd_key_ready, memory_order_acquire), 0))
++    pthread_once(&rpd_key_once, rpd_key_init);
+   struct cached_rpd *slot = (struct cached_rpd *)pthread_getspecific(rpd_key);
+   if (__builtin_expect(!slot, 0)) {
+     slot = (struct cached_rpd *)calloc(1, sizeof(*slot));
+     if (slot) {
+       slot->descriptor = [[MTLRenderPassDescriptor alloc] init];
++      MTLRenderPassColorAttachmentDescriptorArray *colors = slot->descriptor.colorAttachments;
++      for (unsigned i = 0; i < 8; i++)
++        slot->colors[i].att = colors[i];
++      slot->depth_att = slot->descriptor.depthAttachment;
++      slot->stencil_att = slot->descriptor.stencilAttachment;
+       pthread_setspecific(rpd_key, slot);
+     }
+   }
+@@ -555,13 +597,197 @@
+     descriptor = [[MTLRenderPassDescriptor alloc] init];
+     owned_temp = true;
+   }
+-  MTLRenderPassColorAttachmentDescriptorArray *colors = descriptor.colorAttachments;
+   uint8_t used_colors = 0;
+   uint8_t used_resolves = 0;
++  if (__builtin_expect(!owned_temp, 1)) {
++    for (unsigned i = 0; i < 8; i++) {
++      if (!info->colors[i].texture)
++        continue;
++      used_colors |= (uint8_t)(1u << i);
++      struct cached_rpd_color *c = &slot->colors[i];
++      MTLRenderPassColorAttachmentDescriptor *color = c->att;
++      color.texture = (id<MTLTexture>)info->colors[i].texture;
++      if (!c->valid || c->level != info->colors[i].level) {
++        color.level = info->colors[i].level;
++        c->level = info->colors[i].level;
++      }
++      if (!c->valid || c->slice != info->colors[i].slice) {
++        color.slice = info->colors[i].slice;
++        c->slice = info->colors[i].slice;
++      }
++      if (!c->valid || c->depth_plane != info->colors[i].depth_plane) {
++        color.depthPlane = info->colors[i].depth_plane;
++        c->depth_plane = info->colors[i].depth_plane;
++      }
++      if (!c->valid || c->load_action != info->colors[i].load_action) {
++        color.loadAction = (MTLLoadAction)info->colors[i].load_action;
++        c->load_action = info->colors[i].load_action;
++      }
++      if (!c->valid || c->store_action != info->colors[i].store_action) {
++        color.storeAction = (MTLStoreAction)info->colors[i].store_action;
++        c->store_action = info->colors[i].store_action;
++      }
++      c->valid = true;
++      if (info->colors[i].load_action == WMTLoadActionClear) {
++        if (!c->has_clear || c->clear_r != info->colors[i].clear_color.r ||
++            c->clear_g != info->colors[i].clear_color.g || c->clear_b != info->colors[i].clear_color.b ||
++            c->clear_a != info->colors[i].clear_color.a) {
++          color.clearColor = MTLClearColorMake(
++              info->colors[i].clear_color.r, info->colors[i].clear_color.g, info->colors[i].clear_color.b,
++              info->colors[i].clear_color.a
++          );
++          c->clear_r = info->colors[i].clear_color.r;
++          c->clear_g = info->colors[i].clear_color.g;
++          c->clear_b = info->colors[i].clear_color.b;
++          c->clear_a = info->colors[i].clear_color.a;
++          c->has_clear = true;
++        }
++      }
++      if (info->colors[i].resolve_texture) {
++        used_resolves |= (uint8_t)(1u << i);
++        color.resolveTexture = (id<MTLTexture>)info->colors[i].resolve_texture;
++        if (!c->has_resolve_params || c->resolve_level != info->colors[i].resolve_level) {
++          color.resolveLevel = info->colors[i].resolve_level;
++          c->resolve_level = info->colors[i].resolve_level;
++        }
++        if (!c->has_resolve_params || c->resolve_slice != info->colors[i].resolve_slice) {
++          color.resolveSlice = info->colors[i].resolve_slice;
++          c->resolve_slice = info->colors[i].resolve_slice;
++        }
++        if (!c->has_resolve_params || c->resolve_depth_plane != info->colors[i].resolve_depth_plane) {
++          color.resolveDepthPlane = info->colors[i].resolve_depth_plane;
++          c->resolve_depth_plane = info->colors[i].resolve_depth_plane;
++        }
++        c->has_resolve_params = true;
++      }
++    }
++
++    if (info->depth.texture) {
++      MTLRenderPassDepthAttachmentDescriptor *depth = slot->depth_att;
++      depth.texture = (id<MTLTexture>)info->depth.texture;
++      if (!slot->depth_valid || slot->depth_plane != info->depth.depth_plane) {
++        depth.depthPlane = info->depth.depth_plane;
++        slot->depth_plane = info->depth.depth_plane;
++      }
++      if (!slot->depth_valid || slot->depth_level != info->depth.level) {
++        depth.level = info->depth.level;
++        slot->depth_level = info->depth.level;
++      }
++      if (!slot->depth_valid || slot->depth_slice != info->depth.slice) {
++        depth.slice = info->depth.slice;
++        slot->depth_slice = info->depth.slice;
++      }
++      if (!slot->depth_valid || slot->depth_load != info->depth.load_action) {
++        depth.loadAction = (MTLLoadAction)info->depth.load_action;
++        slot->depth_load = info->depth.load_action;
++      }
++      if (!slot->depth_valid || slot->depth_store != info->depth.store_action) {
++        depth.storeAction = (MTLStoreAction)info->depth.store_action;
++        slot->depth_store = info->depth.store_action;
++      }
++      slot->depth_valid = true;
++      if (info->depth.load_action == WMTLoadActionClear) {
++        if (!slot->depth_has_clear || slot->depth_clear != info->depth.clear_depth) {
++          depth.clearDepth = info->depth.clear_depth;
++          slot->depth_clear = info->depth.clear_depth;
++          slot->depth_has_clear = true;
++        }
++      }
++    }
++
++    if (info->stencil.texture) {
++      MTLRenderPassStencilAttachmentDescriptor *stencil = slot->stencil_att;
++      stencil.texture = (id<MTLTexture>)info->stencil.texture;
++      if (!slot->stencil_valid || slot->stencil_plane != info->stencil.depth_plane) {
++        stencil.depthPlane = info->stencil.depth_plane;
++        slot->stencil_plane = info->stencil.depth_plane;
++      }
++      if (!slot->stencil_valid || slot->stencil_level != info->stencil.level) {
++        stencil.level = info->stencil.level;
++        slot->stencil_level = info->stencil.level;
++      }
++      if (!slot->stencil_valid || slot->stencil_slice != info->stencil.slice) {
++        stencil.slice = info->stencil.slice;
++        slot->stencil_slice = info->stencil.slice;
++      }
++      if (!slot->stencil_valid || slot->stencil_load != info->stencil.load_action) {
++        stencil.loadAction = (MTLLoadAction)info->stencil.load_action;
++        slot->stencil_load = info->stencil.load_action;
++      }
++      if (!slot->stencil_valid || slot->stencil_store != info->stencil.store_action) {
++        stencil.storeAction = (MTLStoreAction)info->stencil.store_action;
++        slot->stencil_store = info->stencil.store_action;
++      }
++      slot->stencil_valid = true;
++      if (info->stencil.load_action == WMTLoadActionClear) {
++        if (!slot->stencil_has_clear || slot->stencil_clear != info->stencil.clear_stencil) {
++          stencil.clearStencil = info->stencil.clear_stencil;
++          slot->stencil_clear = info->stencil.clear_stencil;
++          slot->stencil_has_clear = true;
++        }
++      }
++    }
++
++    if (!slot->pass_valid || slot->default_raster_sample_count != info->default_raster_sample_count) {
++      descriptor.defaultRasterSampleCount = info->default_raster_sample_count;
++      slot->default_raster_sample_count = info->default_raster_sample_count;
++    }
++    if (!slot->pass_valid || slot->render_target_array_length != info->render_target_array_length) {
++      descriptor.renderTargetArrayLength = info->render_target_array_length;
++      slot->render_target_array_length = info->render_target_array_length;
++    }
++    if (!slot->pass_valid || slot->render_target_height != info->render_target_height) {
++      descriptor.renderTargetHeight = info->render_target_height;
++      slot->render_target_height = info->render_target_height;
++    }
++    if (!slot->pass_valid || slot->render_target_width != info->render_target_width) {
++      descriptor.renderTargetWidth = info->render_target_width;
++      slot->render_target_width = info->render_target_width;
++    }
++    slot->pass_valid = true;
++    if (info->visibility_buffer)
++      descriptor.visibilityResultBuffer = (id<MTLBuffer>)info->visibility_buffer;
++
++    if (info->tile_height && info->tile_width) {
++      if (!slot->had_tile || slot->tile_width != info->tile_width) {
++        descriptor.tileWidth = info->tile_width;
++        slot->tile_width = info->tile_width;
++      }
++      if (!slot->had_tile || slot->tile_height != info->tile_height) {
++        descriptor.tileHeight = info->tile_height;
++        slot->tile_height = info->tile_height;
++      }
++      slot->had_tile = true;
++    } else if (slot->had_tile) {
++      descriptor.tileWidth = 0;
++      descriptor.tileHeight = 0;
++      slot->had_tile = false;
++    }
++
++    params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle renderCommandEncoderWithDescriptor:descriptor];
++    tls_fresh_render_encoder = params->ret;
++
++    while (used_colors) {
++      unsigned i = (unsigned)__builtin_ctz(used_colors);
++      used_colors &= (uint8_t)(used_colors - 1);
++      MTLRenderPassColorAttachmentDescriptor *color = slot->colors[i].att;
++      color.texture = nil;
++      if (used_resolves & (1u << i))
++        color.resolveTexture = nil;
++    }
++    if (info->depth.texture)
++      slot->depth_att.texture = nil;
++    if (info->stencil.texture)
++      slot->stencil_att.texture = nil;
++    if (info->visibility_buffer)
++      descriptor.visibilityResultBuffer = nil;
++    return STATUS_SUCCESS;
++  }
++
++  MTLRenderPassColorAttachmentDescriptorArray *colors = descriptor.colorAttachments;
+   for (unsigned i = 0; i < 8; i++) {
+     if (!info->colors[i].texture)
+       continue;
+-    used_colors |= (uint8_t)(1u << i);
+     MTLRenderPassColorAttachmentDescriptor *color = colors[i];
+     color.texture = (id<MTLTexture>)info->colors[i].texture;
+     color.level = info->colors[i].level;
+@@ -576,7 +802,6 @@
+       );
+     }
+     if (info->colors[i].resolve_texture) {
+-      used_resolves |= (uint8_t)(1u << i);
+       color.resolveTexture = (id<MTLTexture>)info->colors[i].resolve_texture;
+       color.resolveLevel = info->colors[i].resolve_level;
+       color.resolveSlice = info->colors[i].resolve_slice;
+@@ -619,35 +844,11 @@
+   if (info->tile_height && info->tile_width) {
+     descriptor.tileWidth = info->tile_width;
+     descriptor.tileHeight = info->tile_height;
+-    if (slot)
+-      slot->had_tile = true;
+-  } else if (slot && slot->had_tile) {
+-    descriptor.tileWidth = 0;
+-    descriptor.tileHeight = 0;
+-    slot->had_tile = false;
+   }
+ 
+   params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle renderCommandEncoderWithDescriptor:descriptor];
+   tls_fresh_render_encoder = params->ret;
+-
+-  if (__builtin_expect(owned_temp, 0)) {
+-    [descriptor release];
+-  } else {
+-    while (used_colors) {
+-      unsigned i = (unsigned)__builtin_ctz(used_colors);
+-      used_colors &= (uint8_t)(used_colors - 1);
+-      MTLRenderPassColorAttachmentDescriptor *color = colors[i];
+-      color.texture = nil;
+-      if (used_resolves & (1u << i))
+-        color.resolveTexture = nil;
+-    }
+-    if (info->depth.texture)
+-      descriptor.depthAttachment.texture = nil;
+-    if (info->stencil.texture)
+-      descriptor.stencilAttachment.texture = nil;
+-    if (info->visibility_buffer)
+-      descriptor.visibilityResultBuffer = nil;
+-  }
++  [descriptor release];
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -2806,18 +3007,24 @@
+ GetChromaticity_xy(ColorSyncProfileRef profile, CFStringRef tag, float *out_x, float *out_y) {
+   CFDataRef tag_data = ColorSyncProfileCopyTag(profile, tag);
+   if (!tag_data)
+-    return false;
+-  if (CFDataGetLength(tag_data) != sizeof(icc_XYZ_t))
+     return false;
+-  icc_XYZ_t *data = (icc_XYZ_t *)CFDataGetBytePtr(tag_data);
+-  if (data->sig != 0x205a5958)
+-    return false;
+-  double X = (int32_t)__builtin_bswap32(data->x) / 65536.0;
+-  double Y = (int32_t)__builtin_bswap32(data->y) / 65536.0;
+-  double Z = (int32_t)__builtin_bswap32(data->z) / 65536.0;
+-  *out_x = X / (X + Y + Z);
+-  *out_y = Y / (X + Y + Z);
+-  return true;
++  bool ok = false;
++  if (CFDataGetLength(tag_data) == sizeof(icc_XYZ_t)) {
++    icc_XYZ_t *data = (icc_XYZ_t *)CFDataGetBytePtr(tag_data);
++    if (data->sig == 0x205a5958) {
++      double X = (int32_t)__builtin_bswap32(data->x) / 65536.0;
++      double Y = (int32_t)__builtin_bswap32(data->y) / 65536.0;
++      double Z = (int32_t)__builtin_bswap32(data->z) / 65536.0;
++      double sum = X + Y + Z;
++      if (sum != 0.0) {
++        *out_x = X / sum;
++        *out_y = Y / sum;
++        ok = true;
++      }
++    }
++  }
++  CFRelease(tag_data);
++  return ok;
+ }
+ 
+ bool
+@@ -2855,15 +3062,27 @@
+   struct WMTDisplayDescription *desc_out = params->arg.ptr;
+ #if !TARGET_OS_OSX
+   /* No display to describe, so report the generic profile and SDR. */
+-  GetDisplayColorGamut(ColorSyncProfileCreateWithName(kColorSyncGenericRGBProfile), desc_out);
++  ColorSyncProfileRef generic = ColorSyncProfileCreateWithName(kColorSyncGenericRGBProfile);
++  if (generic) {
++    GetDisplayColorGamut(generic, desc_out);
++    CFRelease(generic);
++  }
+   desc_out->maximum_edr_color_component_value = 1.0;
+   desc_out->maximum_reference_edr_color_component_value = 0.0;
+   desc_out->maximum_potential_edr_color_component_value = 1.0;
+ #else
+   CGDirectDisplayID display_id = params->handle;
+   ColorSyncProfileRef profile = ColorSyncProfileCreateWithDisplayID(display_id);
+-  if (!profile || !GetDisplayColorGamut(profile, desc_out))
+-    GetDisplayColorGamut(ColorSyncProfileCreateWithName(kColorSyncGenericRGBProfile), desc_out);
++  bool got_gamut = profile && GetDisplayColorGamut(profile, desc_out);
++  if (profile)
++    CFRelease(profile);
++  if (!got_gamut) {
++    ColorSyncProfileRef generic = ColorSyncProfileCreateWithName(kColorSyncGenericRGBProfile);
++    if (generic) {
++      GetDisplayColorGamut(generic, desc_out);
++      CFRelease(generic);
++    }
++  }
+   NSScreen *screen = GetNSScreenForDisplayID(display_id);
+   if (screen) {
+     desc_out->maximum_edr_color_component_value = [screen maximumExtendedDynamicRangeColorComponentValue];
+@@ -3183,7 +3402,10 @@
+ static NTSTATUS
+ _MTLBuffer_updateContents(void *obj) {
+   struct unixcall_mtlbuffer_updatecontents *params = obj;
+-  memcpy((void *)((char *)[(id<MTLBuffer>)params->buffer contents] + params->offset), params->data.ptr, params->length);
++  void *contents = [(id<MTLBuffer>)params->buffer contents];
++  if (!contents)
++    return STATUS_UNSUCCESSFUL;
++  memcpy((void *)((char *)contents + params->offset), params->data.ptr, params->length);
+ #if TARGET_OS_OSX
+   if ([(id<MTLBuffer>)params->buffer storageMode] == MTLStorageModeManaged)
+     [(id<MTLBuffer>)params->buffer didModifyRange:NSMakeRange(params->offset, params->length)];

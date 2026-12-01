@@ -1,0 +1,65 @@
+--- a/ui/mvo-metal-readback.m
++++ b/ui/mvo-metal-readback.m
+@@ -73,8 +73,50 @@
+     return true;
+ }
+ 
+-/* The virtio flush owns the source scanout only for the synchronous call.
+- * Complete the GPU transfer here, before its backing can be reused. */
++static bool mvo_metal_publish_linear(id<MTLTexture> source, id<MTLBuffer> target,
++                                     uint32_t stride, uint32_t width, uint32_t height,
++                                     uint32_t x, uint32_t y)
++{
++    if (!source.device.hasUnifiedMemory || source.textureType != MTLTextureType2D) {
++        return false;
++    }
++    id<MTLBuffer> backing = source.buffer;
++    if (!backing || backing.storageMode != MTLStorageModeShared ||
++        backing.cpuCacheMode != MTLCPUCacheModeDefaultCache ||
++        target.storageMode != MTLStorageModeShared) {
++        return false;
++    }
++    const NSUInteger offset = source.bufferOffset;
++    const NSUInteger row = source.bufferBytesPerRow;
++    const uint64_t row_offset = (uint64_t)x * 4;
++    const uint64_t row_bytes = (uint64_t)width * 4;
++    const uint64_t pixel_end = row_offset + row_bytes;
++    const uint64_t last_row = (uint64_t)y + height - 1;
++    if (offset > backing.length || pixel_end > row) {
++        return false;
++    }
++    const NSUInteger available = backing.length - offset;
++    if (pixel_end > available || last_row > (available - pixel_end) / row) {
++        return false;
++    }
++    const uint8_t *src = backing.contents;
++    uint8_t *dst = target.contents;
++    if (!src || !dst) {
++        return false;
++    }
++    src += offset + (uint64_t)y * row + row_offset;
++    if (row_bytes == stride && row_bytes == row) {
++        memcpy(dst, src, (uint64_t)stride * height);
++    } else {
++        for (uint32_t line = 0; line < height; ++line) {
++            memcpy(dst + (uint64_t)line * stride, src + (uint64_t)line * row, row_bytes);
++        }
++    }
++    return true;
++}
++
++/* The virtio flush owns the completed scanout for this call. Copy visible
++ * rows into the host slot before its guest backing can be reused. */
+ bool mvo_metal_publish(void *texture, void *buffer, uint32_t stride,
+                        uint32_t width, uint32_t height, uint32_t x, uint32_t y)
+ {
+@@ -89,6 +131,9 @@
+             x > source.width || y > source.height ||
+             width > source.width - x || height > source.height - y) {
+             return false;
++        }
++        if (mvo_metal_publish_linear(source, target, stride, width, height, x, y)) {
++            return true;
+         }
+         if (queue.device != source.device) {
+             [queue release];

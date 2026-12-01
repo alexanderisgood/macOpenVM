@@ -1,0 +1,751 @@
+--- a/src/d3d12/d3d12_buffer.cpp
++++ b/src/d3d12/d3d12_buffer.cpp
+@@ -26,6 +26,11 @@
+   D3D12_RESOURCE_DESC desc_;
+   D3D12_HEAP_PROPERTIES heap_props_;
+   D3D12_HEAP_FLAGS heap_flags_;
++  bool standalone_ = true;
++  bool registered_ = false;
++#ifdef DXMT_NATIVE
++  MTLD3D12Placement placement_;
++#endif
+ 
+ public:
+   MTLD3D12Buffer(MTLD3D12Device *pDevice) : MTLD3D12Pageable<MTLD3D12Resource>(pDevice) {}
+@@ -33,7 +38,7 @@
+   HRESULT
+   Initialize(
+       const D3D12_HEAP_PROPERTIES *pHeapProps, D3D12_HEAP_FLAGS HeapFlags, const D3D12_RESOURCE_DESC *pDesc,
+-      const D3D12_CLEAR_VALUE *OptimizedClearValue, MTLD3D12Heap *pHeap
++      const D3D12_CLEAR_VALUE *OptimizedClearValue, MTLD3D12Heap *pHeap, UINT64 offset = 0, UINT64 size = 0
+   ) {
+     if (!pHeapProps || !pDesc || !pDesc->Width || OptimizedClearValue)
+       return E_INVALIDARG;
+@@ -45,19 +50,33 @@
+ 
+     buffer = new Buffer(desc_.Width, device_->GetMTLDevice());
+ 
+-    Flags<BufferAllocationFlag> flags;
+-    auto allocation = buffer->allocate(flags);
++    Rc<BufferAllocation> allocation;
++#ifdef DXMT_NATIVE
++    if (pHeap) {
++      HRESULT placement = placement_.Reserve(pHeap, offset, size);
++      if (FAILED(placement))
++        return placement;
++      standalone_ = false;
++      allocation = buffer->allocatePlaced(pHeap->GetMetalHeap(), pHeap->GetMetalOptions(), offset);
++    } else
++#endif
++      allocation = buffer->allocate({});
+     if (!allocation || !allocation->buffer())
+       return E_OUTOFMEMORY;
+     buffer->rename(std::move(allocation));
+-    device_->RegisterResidencyAndVA(buffer->current());
+-
+-    return S_OK;
++    HRESULT result = device_->RegisterResidencyAndVA(buffer->current(), standalone_);
++    registered_ = SUCCEEDED(result);
++    return result;
+   };
+ 
+   ~MTLD3D12Buffer() {
+-    if (buffer && buffer->current())
+-      device_->UnregisterResidencyAndVA(buffer->current());
++    if (registered_)
++      device_->UnregisterResidencyAndVA(buffer->current(), standalone_);
++#ifdef DXMT_NATIVE
++    // Destroy the Metal resource before releasing its heap range.
++    if (!standalone_)
++      buffer = nullptr;
++#endif
+   }
+ 
+   HRESULT
+@@ -91,9 +110,12 @@
+       return E_INVALIDARG;
+     if (pReadRange && (pReadRange->Begin > pReadRange->End || pReadRange->End > desc_.Width))
+       return E_INVALIDARG;
++    auto *mapped = buffer->current()->mappedMemory(0);
++    if (!mapped)
++      return E_INVALIDARG;
+     // The range describes CPU access. The mapped pointer addresses the buffer base.
+     if (ppData)
+-      *ppData = buffer->current()->mappedMemory(0);
++      *ppData = mapped;
+     return S_OK;
+   };
+ 
+@@ -240,13 +262,14 @@
+ 
+ HRESULT
+ CreatePlacedBuffer(
+-    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, const D3D12_RESOURCE_DESC *pDesc, D3D12_RESOURCE_STATES InitialState,
++    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 offset, UINT64 size, const D3D12_RESOURCE_DESC *pDesc,
++    D3D12_RESOURCE_STATES InitialState,
+     const D3D12_CLEAR_VALUE *OptimizedClearValue, REFIID riid, void **ppResource
+ ) {
+   InitReturnPtr(ppResource);
+   auto buffer = Com(new MTLD3D12Buffer(pDevice));
+   D3D12_HEAP_DESC heap_desc = pHeap->GetDesc();
+-  HRESULT hr = buffer->Initialize(&heap_desc.Properties, heap_desc.Flags, pDesc, OptimizedClearValue, pHeap);
++  HRESULT hr = buffer->Initialize(&heap_desc.Properties, heap_desc.Flags, pDesc, OptimizedClearValue, pHeap, offset, size);
+   if (FAILED(hr))
+     return hr;
+   if (!ppResource)
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -495,8 +495,8 @@
+   }
+ 
+   D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE
+-  GetCustomHeapProperties(UINT, D3D12_HEAP_TYPE) override {
+-    return {};
++  GetCustomHeapProperties(UINT nodeMask, D3D12_HEAP_TYPE type) override {
++    return GetNativeCustomHeapProperties(GetMTLDevice(), nodeMask, type);
+   }
+ #else
+   D3D12_RESOURCE_ALLOCATION_INFO *STDMETHODCALLTYPE GetResourceAllocationInfo(
+@@ -540,13 +540,7 @@
+ 
+   HRESULT STDMETHODCALLTYPE
+   CreateHeap(const D3D12_HEAP_DESC *pDesc, REFIID riid, void **ppHeap) {
+-#ifdef DXMT_NATIVE
+-    // Native placed allocations need a real heap and must honor the caller's offsets.
+-    InitReturnPtr(ppHeap);
+-    return E_NOTIMPL;
+-#else
+     return dxmt::CreateHeap(this, pDesc, riid, ppHeap);
+-#endif
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -556,23 +550,53 @@
+   ) {
+ #ifdef DXMT_NATIVE
+     InitReturnPtr(ppResource);
+-    return E_NOTIMPL;
++    if (!pHeap || !pDesc)
++      return E_INVALIDARG;
++    Com<MTLD3D12Heap> ownHeap;
++    if (FAILED(pHeap->QueryInterface(IID_MTLD3D12Heap, reinterpret_cast<void **>(&ownHeap))))
++      return E_INVALIDARG;
++    Com<ID3D12Device> heapDevice;
++    if (FAILED(ownHeap->GetDevice(IID_PPV_ARGS(&heapDevice))) || heapDevice.ptr() != static_cast<ID3D12Device *>(this))
++      return E_INVALIDARG;
++    auto *d3d12heap = ownHeap.ptr();
++    const auto layout = NativeResourceAllocationInfo(GetMTLDevice(), *pDesc);
++    const auto heap = d3d12heap->GetDesc();
++    if (layout.SizeInBytes == InvalidAllocationSize || heap.Alignment < layout.Alignment || Offset % layout.Alignment ||
++        Offset > heap.SizeInBytes || layout.SizeInBytes > heap.SizeInBytes - Offset)
++      return E_INVALIDARG;
++
++    const bool buffer = pDesc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
++    const bool renderable = (pDesc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
++    const auto deny = buffer ? D3D12_HEAP_FLAG_DENY_BUFFERS :
++        (renderable ? D3D12_HEAP_FLAG_DENY_RT_DS_TEXTURES : D3D12_HEAP_FLAG_DENY_NON_RT_DS_TEXTURES);
++    if ((heap.Flags & deny) || (OptimizedClearValue && (!renderable || OptimizedClearValue->Format != pDesc->Format)))
++      return E_INVALIDARG;
++    if ((heap.Properties.Type == D3D12_HEAP_TYPE_UPLOAD && InitialState != D3D12_RESOURCE_STATE_GENERIC_READ) ||
++        (heap.Properties.Type == D3D12_HEAP_TYPE_READBACK && InitialState != D3D12_RESOURCE_STATE_COPY_DEST))
++      return E_INVALIDARG;
++    if (!ppResource) {
++      MTLD3D12Placement validation;
++      const HRESULT result = validation.Reserve(d3d12heap, Offset, layout.SizeInBytes);
++      return SUCCEEDED(result) ? S_FALSE : result;
++    }
++    const UINT64 size = layout.SizeInBytes;
+ #else
+     if (!pHeap)
+       return E_INVALIDARG;
+     auto d3d12heap = static_cast<MTLD3D12Heap *>(pHeap);
++    const UINT64 size = 0;
++#endif
+     switch (pDesc->Dimension) {
+     case D3D12_RESOURCE_DIMENSION_TEXTURE1D:
+     case D3D12_RESOURCE_DIMENSION_TEXTURE2D:
+     case D3D12_RESOURCE_DIMENSION_TEXTURE3D:
+-      return CreatePlacedTexture(this, d3d12heap, pDesc, InitialState, OptimizedClearValue, riid, ppResource);
++      return CreatePlacedTexture(this, d3d12heap, Offset, size, pDesc, InitialState, OptimizedClearValue, riid, ppResource);
+     case D3D12_RESOURCE_DIMENSION_BUFFER:
+-      return CreatePlacedBuffer(this, d3d12heap, pDesc, InitialState, OptimizedClearValue, riid, ppResource);
++      return CreatePlacedBuffer(this, d3d12heap, Offset, size, pDesc, InitialState, OptimizedClearValue, riid, ppResource);
+     default:
+       break;
+     }
+     return E_INVALIDARG;
+-#endif
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -794,22 +818,30 @@
+   }
+ 
+   HRESULT
+-  RegisterResidencyAndVA(BufferAllocation *allocation) {
++  RegisterResidencyAndVA(BufferAllocation *allocation, bool standalone) override {
+     std::unique_lock<dxmt::mutex> lock(residency_lock_);
+-    interval_map_.emplace(allocation->gpuAddress(), allocation);
+-    auto buffer = allocation->buffer();
+-    residency_set_.addAllocations(&buffer, 1);
+-    residency_set_.commit();
++    if (!interval_map_.emplace(allocation->gpuAddress(), allocation).second)
++      return E_INVALIDARG;
++    if (standalone) {
++      auto buffer = allocation->buffer();
++      residency_set_.addAllocations(&buffer, 1);
++      residency_set_.commit();
++    }
+     return S_OK;
+   }
+ 
+   HRESULT
+-  UnregisterResidencyAndVA(BufferAllocation *allocation) {
++  UnregisterResidencyAndVA(BufferAllocation *allocation, bool standalone) override {
+     std::unique_lock<dxmt::mutex> lock(residency_lock_);
+-    interval_map_.erase(allocation->gpuAddress());
+-    auto buffer = allocation->buffer();
+-    residency_set_.removeAllocations(&buffer, 1);
+-    residency_set_.commit();
++    const auto existing = interval_map_.find(allocation->gpuAddress());
++    if (existing == interval_map_.end() || existing->second != allocation)
++      return E_INVALIDARG;
++    interval_map_.erase(existing);
++    if (standalone) {
++      auto buffer = allocation->buffer();
++      residency_set_.removeAllocations(&buffer, 1);
++      residency_set_.commit();
++    }
+     return S_OK;
+   }
+ 
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -20,6 +20,7 @@
+ #include "d3d12.h"
+ #include "d3d12_command_encoder.hpp"
+ #include "d3d12_descriptor_heap.hpp"
++#include "com/com_pointer.hpp"
+ #include "dxgi1_2.h"
+ #include "dxgi_interfaces.h"
+ #include "airconv_public.h"
+@@ -103,7 +104,43 @@
+ 
+ class MTLD3D12Heap : public ID3D12Heap {
+ public:
+-};
++#ifdef DXMT_NATIVE
++  virtual WMT::Allocation GetMetalHeap() const = 0;
++  virtual WMTResourceOptions GetMetalOptions() const = 0;
++  virtual HRESULT ReservePlacement(UINT64 offset, UINT64 size) = 0;
++  virtual void ReleasePlacement(UINT64 offset) = 0;
++#endif
++};
++
++#ifdef DXMT_NATIVE
++inline constexpr GUID IID_MTLD3D12Heap{0x697baea7, 0xcb33, 0x44bc, {0xad, 0xe1, 0x2a, 0x68, 0x1a, 0x83, 0xbb, 0x95}};
++
++D3D12_HEAP_PROPERTIES GetNativeCustomHeapProperties(WMT::Device metal, UINT nodeMask, D3D12_HEAP_TYPE type);
++
++class MTLD3D12Placement {
++  Com<MTLD3D12Heap> heap_;
++  UINT64 offset_ = 0;
++
++public:
++  MTLD3D12Placement() = default;
++  MTLD3D12Placement(const MTLD3D12Placement &) = delete;
++  MTLD3D12Placement &operator=(const MTLD3D12Placement &) = delete;
++
++  HRESULT Reserve(MTLD3D12Heap *heap, UINT64 offset, UINT64 size) {
++    HRESULT result = heap->ReservePlacement(offset, size);
++    if (SUCCEEDED(result)) {
++      heap_ = heap;
++      offset_ = offset;
++    }
++    return result;
++  }
++
++  ~MTLD3D12Placement() {
++    if (heap_)
++      heap_->ReleasePlacement(offset_);
++  }
++};
++#endif
+ 
+ class MTLD3D12Fence : public ID3D12Fence1 {
+ public:
+@@ -179,9 +216,9 @@
+ 
+   virtual HRESULT UnregisterResidency(WMT::Allocation allocation) = 0;
+ 
+-  virtual HRESULT RegisterResidencyAndVA(BufferAllocation *allocation) = 0;
+-
+-  virtual HRESULT UnregisterResidencyAndVA(BufferAllocation *allocation) = 0;
++  virtual HRESULT RegisterResidencyAndVA(BufferAllocation *allocation, bool standalone = true) = 0;
++
++  virtual HRESULT UnregisterResidencyAndVA(BufferAllocation *allocation, bool standalone = true) = 0;
+ 
+   virtual BufferAllocation *LookupBufferByVA(D3D12_GPU_VIRTUAL_ADDRESS VA, uint64_t *pOffset) = 0;
+ 
+@@ -212,7 +249,8 @@
+ 
+ HRESULT
+ CreatePlacedTexture(
+-    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, const D3D12_RESOURCE_DESC *pDesc, D3D12_RESOURCE_STATES InitialState,
++    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 offset, UINT64 size, const D3D12_RESOURCE_DESC *pDesc,
++    D3D12_RESOURCE_STATES InitialState,
+     const D3D12_CLEAR_VALUE *OptimizedClearValue, REFIID riid, void **ppResource
+ );
+ 
+@@ -224,7 +262,8 @@
+ 
+ HRESULT
+ CreatePlacedBuffer(
+-    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, const D3D12_RESOURCE_DESC *pDesc, D3D12_RESOURCE_STATES InitialState,
++    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 offset, UINT64 size, const D3D12_RESOURCE_DESC *pDesc,
++    D3D12_RESOURCE_STATES InitialState,
+     const D3D12_CLEAR_VALUE *OptimizedClearValue, REFIID riid, void **ppResource
+ );
+ 
+--- a/src/d3d12/d3d12_heap.cpp
++++ b/src/d3d12/d3d12_heap.cpp
+@@ -19,17 +19,89 @@
+ #include "d3d12_device.hpp"
+ #include "d3d12_pageable.hpp"
+ #include "com/com_pointer.hpp"
++#include <map>
++#include <mutex>
+ 
+ namespace dxmt {
+ 
++#ifdef DXMT_NATIVE
++D3D12_HEAP_PROPERTIES
++GetNativeCustomHeapProperties(WMT::Device metal, UINT nodeMask, D3D12_HEAP_TYPE type) {
++  if (nodeMask > 1)
++    return {};
++  D3D12_HEAP_PROPERTIES properties{D3D12_HEAP_TYPE_CUSTOM, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_L0, 1, 1};
++  const bool unified = metal.hasUnifiedMemory();
++  switch (type) {
++  case D3D12_HEAP_TYPE_DEFAULT:
++    properties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
++    properties.MemoryPoolPreference = unified ? D3D12_MEMORY_POOL_L0 : D3D12_MEMORY_POOL_L1;
++    break;
++  case D3D12_HEAP_TYPE_UPLOAD:
++    properties.CPUPageProperty = unified ? D3D12_CPU_PAGE_PROPERTY_WRITE_BACK : D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE;
++    break;
++  case D3D12_HEAP_TYPE_READBACK:
++    properties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
++    break;
++  default:
++    return {};
++  }
++  return properties;
++}
++
++static HRESULT
++NativeHeapOptions(WMT::Device metal, const D3D12_HEAP_DESC &desc, WMTResourceOptions &options) {
++  auto properties = desc.Properties;
++  if (properties.CreationNodeMask > 1 || properties.VisibleNodeMask > 1)
++    return E_INVALIDARG;
++  if (properties.Type != D3D12_HEAP_TYPE_CUSTOM) {
++    if (properties.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_UNKNOWN ||
++        properties.MemoryPoolPreference != D3D12_MEMORY_POOL_UNKNOWN)
++      return E_INVALIDARG;
++    properties = GetNativeCustomHeapProperties(metal, 0, properties.Type);
++    if (properties.Type != D3D12_HEAP_TYPE_CUSTOM)
++      return E_INVALIDARG;
++  }
++  options = WMTResourceHazardTrackingModeTracked;
++  switch (properties.CPUPageProperty) {
++  case D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE:
++    if (properties.MemoryPoolPreference != D3D12_MEMORY_POOL_L0 &&
++        (properties.MemoryPoolPreference != D3D12_MEMORY_POOL_L1 || metal.hasUnifiedMemory()))
++      return E_INVALIDARG;
++    options |= WMTResourceStorageModePrivate;
++    break;
++  case D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE:
++  case D3D12_CPU_PAGE_PROPERTY_WRITE_BACK:
++    if (properties.MemoryPoolPreference != D3D12_MEMORY_POOL_L0 || desc.Flags != D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS)
++      return E_INVALIDARG;
++    if (properties.CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE)
++      options |= WMTResourceCPUCacheModeWriteCombined;
++    break;
++  default:
++    return E_INVALIDARG;
++  }
++  return S_OK;
++}
++#endif
++
+ class MTLD3D12HeapImpl : public MTLD3D12Pageable<MTLD3D12Heap> {
+ 
+-  D3D12_HEAP_DESC desc_;
++  D3D12_HEAP_DESC desc_{};
++#ifdef DXMT_NATIVE
++  WMT::Reference<WMT::Allocation> metal_heap_;
++  WMTResourceOptions options_{};
++  std::mutex placement_mutex_;
++  std::map<UINT64, UINT64> placements_;
++#endif
+ 
+ public:
+   MTLD3D12HeapImpl(MTLD3D12Device *pDevice) : MTLD3D12Pageable<MTLD3D12Heap>(pDevice) {}
+ 
+-  ~MTLD3D12HeapImpl() {}
++  ~MTLD3D12HeapImpl() {
++#ifdef DXMT_NATIVE
++    if (metal_heap_)
++      device_->UnregisterResidency(metal_heap_);
++#endif
++  }
+ 
+   HRESULT
+   STDMETHODCALLTYPE
+@@ -44,6 +116,12 @@
+       *ppvObject = ref(this);
+       return S_OK;
+     }
++#ifdef DXMT_NATIVE
++    if (riid == IID_MTLD3D12Heap) {
++      *ppvObject = ref(static_cast<MTLD3D12Heap *>(this));
++      return S_OK;
++    }
++#endif
+ 
+     if (logQueryInterfaceError(__uuidof(ID3D12Resource), riid)) {
+       WARN("D3D12Heap: Unknown interface query ", str::format(riid));
+@@ -53,11 +131,57 @@
+   }
+ 
+   HRESULT
+-  Initialize(const D3D12_HEAP_DESC *pDesc) {
++  Initialize(const D3D12_HEAP_DESC *pDesc, bool allocate) {
++#ifdef DXMT_NATIVE
++    if (!pDesc || !pDesc->SizeInBytes)
++      return E_INVALIDARG;
++    desc_ = *pDesc;
++    if (!desc_.Alignment)
++      desc_.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
++    if ((desc_.Alignment != D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT &&
++         desc_.Alignment != D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT) || desc_.SizeInBytes % desc_.Alignment)
++      return E_INVALIDARG;
++    if (desc_.Flags != D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS && desc_.Flags != D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES &&
++        desc_.Flags != D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES)
++      return E_NOTIMPL;
++    WMT::Device metal = device_->GetMTLDevice();
++    HRESULT result = NativeHeapOptions(metal, desc_, options_);
++    if (FAILED(result) || !allocate)
++      return result;
++    metal_heap_ = WMT::Reference<WMT::Allocation>(MTLDevice_newPlacementHeap(metal, desc_.SizeInBytes, options_));
++    if (!metal_heap_)
++      return E_OUTOFMEMORY;
++    result = device_->RegisterResidency(metal_heap_);
++    if (FAILED(result))
++      metal_heap_ = nullptr;
++    return result;
++#else
+     return S_OK;
+-  }
+-
+-#ifdef DXMT_NATIVE
++#endif
++  }
++
++#ifdef DXMT_NATIVE
++  WMT::Allocation GetMetalHeap() const override { return metal_heap_; }
++  WMTResourceOptions GetMetalOptions() const override { return options_; }
++
++  HRESULT ReservePlacement(UINT64 offset, UINT64 size) override {
++    if (!size || offset > desc_.SizeInBytes || size > desc_.SizeInBytes - offset)
++      return E_INVALIDARG;
++    const UINT64 end = offset + size;
++    std::lock_guard lock(placement_mutex_);
++    auto next = placements_.lower_bound(offset);
++    if ((next != placements_.end() && next->first < end) ||
++        (next != placements_.begin() && std::prev(next)->second > offset))
++      return E_NOTIMPL;
++    placements_.emplace_hint(next, offset, end);
++    return S_OK;
++  }
++
++  void ReleasePlacement(UINT64 offset) override {
++    std::lock_guard lock(placement_mutex_);
++    placements_.erase(offset);
++  }
++
+   D3D12_HEAP_DESC STDMETHODCALLTYPE
+   GetDesc() override {
+     return desc_;
+@@ -75,7 +199,7 @@
+ CreateHeap(MTLD3D12Device *pDevice, const D3D12_HEAP_DESC *pDesc, REFIID riid, void **ppHeap) {
+   InitReturnPtr(ppHeap);
+   auto heap = Com(new MTLD3D12HeapImpl(pDevice));
+-  HRESULT hr = heap->Initialize(pDesc);
++  HRESULT hr = heap->Initialize(pDesc, ppHeap != nullptr);
+   if (FAILED(hr))
+     return hr;
+   if (!ppHeap)
+--- a/src/d3d12/d3d12_texture.cpp
++++ b/src/d3d12/d3d12_texture.cpp
+@@ -141,6 +141,12 @@
+ 
+ class MTLD3D12Texture : public MTLD3D12Pageable<MTLD3D12Resource> {
+   D3D12_RESOURCE_DESC desc_;
++  bool registered_ = false;
++#ifdef DXMT_NATIVE
++  D3D12_HEAP_PROPERTIES heap_props_{};
++  D3D12_HEAP_FLAGS heap_flags_{};
++  MTLD3D12Placement placement_;
++#endif
+ 
+ public:
+   MTLD3D12Texture(MTLD3D12Device *pDevice) : MTLD3D12Pageable<MTLD3D12Resource>(pDevice) {}
+@@ -148,7 +154,7 @@
+   HRESULT
+   Initialize(
+       const D3D12_HEAP_PROPERTIES *pHeapProps, D3D12_HEAP_FLAGS HeapFlags, const D3D12_RESOURCE_DESC *pDesc,
+-      D3D12_RESOURCE_STATES InitialState, MTLD3D12Heap *pHeap
++      D3D12_RESOURCE_STATES InitialState, MTLD3D12Heap *pHeap, UINT64 offset = 0, UINT64 size = 0
+   ) {
+     // TODO: validate and normalize
+     desc_ = *pDesc;
+@@ -163,21 +169,47 @@
+       break;
+     }
+ 
+-    WMTTextureInfo texture_info;
++    WMTTextureInfo texture_info{};
+     HRESULT hr = PopulateWMTTextureInfo(device_->GetMTLDevice(), texture_info, desc_);
+     if (FAILED(hr))
+       return hr;
+ 
++    bool standalone = true;
++#ifdef DXMT_NATIVE
++    heap_props_ = *pHeapProps;
++    heap_flags_ = HeapFlags;
++    if (pHeap) {
++      hr = placement_.Reserve(pHeap, offset, size);
++      if (FAILED(hr))
++        return hr;
++      texture_info.options = pHeap->GetMetalOptions();
++      standalone = false;
++    }
++#endif
+     texture = new Texture(texture_info, device_->GetMTLDevice());
+-    Flags<TextureAllocationFlag> flags = {};
+-    texture->rename(texture->allocate(flags));
+-    device_->RegisterResidency(texture->current()->texture());
++    Rc<TextureAllocation> allocation;
++#ifdef DXMT_NATIVE
++    if (pHeap)
++      allocation = texture->allocatePlaced(pHeap->GetMetalHeap(), offset);
++    else
++#endif
++      allocation = texture->allocate({});
++    if (!allocation || !allocation->texture())
++      return E_OUTOFMEMORY;
++    texture->rename(std::move(allocation));
++    if (standalone) {
++      hr = device_->RegisterResidency(texture->current()->texture());
++      registered_ = SUCCEEDED(hr);
++      return hr;
++    }
+ 
+     return S_OK;
+   };
+ 
+   ~MTLD3D12Texture() {
+-    device_->UnregisterResidency(texture->current()->texture());
++    if (registered_)
++      device_->UnregisterResidency(texture->current()->texture());
++    texture = nullptr;
+   }
+ 
+   HRESULT
+@@ -242,7 +274,15 @@
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   GetHeapProperties(D3D12_HEAP_PROPERTIES *pHeapProps, D3D12_HEAP_FLAGS *pFlags) {
++#ifdef DXMT_NATIVE
++    if (pHeapProps)
++      *pHeapProps = heap_props_;
++    if (pFlags)
++      *pFlags = heap_flags_;
++    return S_OK;
++#else
+     return E_NOTIMPL;
++#endif
+   };
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+@@ -666,17 +706,20 @@
+ 
+ HRESULT
+ CreatePlacedTexture(
+-    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, const D3D12_RESOURCE_DESC *pDesc, D3D12_RESOURCE_STATES InitialState,
++    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 offset, UINT64 size, const D3D12_RESOURCE_DESC *pDesc,
++    D3D12_RESOURCE_STATES InitialState,
+     const D3D12_CLEAR_VALUE *OptimizedClearValue, REFIID riid, void **ppResource
+ ) {
+   InitReturnPtr(ppResource);
+   auto texture = Com(new MTLD3D12Texture(pDevice));
+   D3D12_HEAP_DESC heap_desc = pHeap->GetDesc();
+ 
++#ifndef DXMT_NATIVE
+   if (heap_desc.Flags & D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS)
+     return E_INVALIDARG;
+-
+-  HRESULT hr = texture->Initialize(&heap_desc.Properties, heap_desc.Flags, pDesc, InitialState, pHeap);
++#endif
++
++  HRESULT hr = texture->Initialize(&heap_desc.Properties, heap_desc.Flags, pDesc, InitialState, pHeap, offset, size);
+   if (FAILED(hr))
+     return hr;
+   if (!ppResource)
+--- a/src/dxmt/dxmt_buffer.cpp
++++ b/src/dxmt/dxmt_buffer.cpp
+@@ -62,6 +62,33 @@
+   gpuAddress_ = info_.gpu_address;
+   mappedMemory_ = info_.memory.get_accessible_or_null();
+ };
++
++#ifdef DXMT_NATIVE
++BufferAllocation::BufferAllocation(
++    WMT::Reference<WMT::Buffer> &&buffer, const WMTBufferInfo &info, Flags<BufferAllocationFlag> flags
++) : obj_(std::move(buffer)), info_(info), flags_(flags), mappedMemory_(info_.memory.get_accessible_or_null()),
++    gpuAddress_(info_.gpu_address), suballocation_size_(static_cast<uint32_t>(info_.length)) {
++  fenceTrackers.resize(1);
++}
++
++Rc<BufferAllocation>
++Buffer::allocatePlaced(WMT::Allocation heap, WMTResourceOptions options, uint64_t offset) {
++  if (length_ > UINT32_MAX)
++    return {};
++  WMTBufferInfo info{};
++  info.length = std::max(length_, 256ull);
++  info.options = options;
++  WMT::Reference<WMT::Buffer> native(MTLHeap_newPlacedBuffer(heap, &info, offset));
++  if (!native)
++    return {};
++  Flags<BufferAllocationFlag> flags;
++  if (options & WMTResourceStorageModePrivate)
++    flags.set(BufferAllocationFlag::CpuInvisible);
++  if (options & WMTResourceCPUCacheModeWriteCombined)
++    flags.set(BufferAllocationFlag::CpuWriteCombined);
++  return new BufferAllocation(std::move(native), info, flags);
++}
++#endif
+ 
+ void
+ BufferAllocation::free() {
+--- a/src/dxmt/dxmt_buffer.hpp
++++ b/src/dxmt/dxmt_buffer.hpp
+@@ -167,6 +167,9 @@
+ 
+ private:
+   BufferAllocation(WMT::Device device, const WMTBufferInfo &info, Flags<BufferAllocationFlag> flags);
++#ifdef DXMT_NATIVE
++  BufferAllocation(WMT::Reference<WMT::Buffer> &&buffer, const WMTBufferInfo &info, Flags<BufferAllocationFlag> flags);
++#endif
+   void free();
+ 
+   BufferAllocation(const BufferAllocation &) = delete;
+@@ -202,6 +205,9 @@
+   }
+ 
+   Rc<BufferAllocation> allocate(Flags<BufferAllocationFlag> flags);
++#ifdef DXMT_NATIVE
++  Rc<BufferAllocation> allocatePlaced(WMT::Allocation heap, WMTResourceOptions options, uint64_t offset);
++#endif
+ 
+   /* An allocation whose storage is the embedder's shared memory fd (mapped
+    * here, wrapped as a no-copy MTLBuffer) instead of fresh device memory.
+--- a/src/dxmt/dxmt_texture.cpp
++++ b/src/dxmt/dxmt_texture.cpp
+@@ -23,6 +23,17 @@
+ #include <cassert>
+ 
+ namespace dxmt {
++
++#ifdef DXMT_NATIVE
++Rc<TextureAllocation>
++Texture::allocatePlaced(WMT::Allocation heap, uint64_t offset) {
++  auto info = info_;
++  WMT::Reference<WMT::Texture> native(MTLHeap_newPlacedTexture(heap, &info, offset));
++  if (!native)
++    return {};
++  return new TextureAllocation(this, std::move(native), info, {});
++}
++#endif
+ 
+ std::atomic_uint64_t global_texture_seq = {0};
+ 
+--- a/src/dxmt/dxmt_texture.hpp
++++ b/src/dxmt/dxmt_texture.hpp
+@@ -270,6 +270,9 @@
+   TextureViewKey fullView;
+ 
+   Rc<TextureAllocation> allocate(Flags<TextureAllocationFlag> flags);
++#ifdef DXMT_NATIVE
++  Rc<TextureAllocation> allocatePlaced(WMT::Allocation heap, uint64_t offset);
++#endif
+   Rc<TextureAllocation> import(mach_port_t mach_port);
+   /* Linear texture over a caller-provided buffer (must be constructed with
+    * the (bytes_per_image, bytes_per_row, ...) ctor).  Used by the native
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -350,6 +350,40 @@
+   MTLSizeAndAlign result = [(id<MTLDevice>)device heapTextureSizeAndAlignWithDescriptor:descriptor];
+   [descriptor release];
+   return (struct WMTSizeAndAlignment){result.size, result.align};
++}
++
++obj_handle_t
++MTLDevice_newPlacementHeap(obj_handle_t device, uint64_t size, enum WMTResourceOptions options) {
++  const MTLResourceOptions metal_options = to_metal_resource_options(options);
++  MTLHeapDescriptor *descriptor = [[MTLHeapDescriptor alloc] init];
++  descriptor.type = MTLHeapTypePlacement;
++  descriptor.size = size;
++  descriptor.storageMode = (MTLStorageMode)((metal_options & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift);
++  descriptor.cpuCacheMode = (MTLCPUCacheMode)((metal_options & MTLResourceCPUCacheModeMask) >> MTLResourceCPUCacheModeShift);
++  descriptor.hazardTrackingMode = MTLHazardTrackingModeTracked;
++  id<MTLHeap> heap = [(id<MTLDevice>)device newHeapWithDescriptor:descriptor];
++  [descriptor release];
++  return (obj_handle_t)heap;
++}
++
++obj_handle_t
++MTLHeap_newPlacedBuffer(obj_handle_t heap, struct WMTBufferInfo *info, uint64_t offset) {
++  id<MTLBuffer> buffer = [(id<MTLHeap>)heap newBufferWithLength:info->length
++    options:to_metal_resource_options(info->options) offset:offset];
++  info->memory.ptr = [buffer storageMode] == MTLStorageModePrivate ? NULL : [buffer contents];
++  info->gpu_address = [buffer gpuAddress];
++  return (obj_handle_t)buffer;
++}
++
++obj_handle_t
++MTLHeap_newPlacedTexture(obj_handle_t heap, struct WMTTextureInfo *info, uint64_t offset) {
++  MTLTextureDescriptor *descriptor = [[MTLTextureDescriptor alloc] init];
++  fill_texture_descriptor(descriptor, info);
++  id<MTLTexture> texture = [(id<MTLHeap>)heap newTextureWithDescriptor:descriptor offset:offset];
++  [descriptor release];
++  info->gpu_resource_id = [texture gpuResourceID]._impl;
++  info->mach_port = 0;
++  return (obj_handle_t)texture;
+ }
+ #endif
+ 
+--- a/src/winemetal/winemetal.h
++++ b/src/winemetal/winemetal.h
+@@ -543,6 +543,11 @@
+ WINEMETAL_API struct WMTSizeAndAlignment MTLDevice_heapTextureRequirements(
+     obj_handle_t device, struct WMTTextureInfo *info
+ );
++WINEMETAL_API obj_handle_t MTLDevice_newPlacementHeap(
++    obj_handle_t device, uint64_t size, enum WMTResourceOptions options
++);
++WINEMETAL_API obj_handle_t MTLHeap_newPlacedBuffer(obj_handle_t heap, struct WMTBufferInfo *info, uint64_t offset);
++WINEMETAL_API obj_handle_t MTLHeap_newPlacedTexture(obj_handle_t heap, struct WMTTextureInfo *info, uint64_t offset);
+ #endif
+ 
+ WINEMETAL_API obj_handle_t

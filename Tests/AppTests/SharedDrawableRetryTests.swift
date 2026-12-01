@@ -256,6 +256,29 @@ import Testing
     }
   }
 
+  @Test @MainActor func transientCommandBufferAllocationFailureSchedulesRetryAndDraws()
+    async throws
+  {
+    let script = AcquisitionScript([true, true])
+    let commandBufferFailures = AcquisitionScript([true, false])
+    let renderer = try SharedFrameMetalRenderer(presentationActive: true)
+    defer { renderer.close() }
+    try await renderer.configureDrawableRetryValidation(
+      acquire: { script.acquire() },
+      schedule: { delay, callback in script.schedule(delay, callback) },
+      failCommandBuffer: { commandBufferFailures.acquire() })
+    redraw(renderer)
+    let waiting = try await wait(renderer) { $0.scheduled && !$0.pending }
+    #expect(waiting.requests == 1 && waiting.wanted && waiting.draws == 0)
+    #expect(script.delays == [16])
+    #expect(script.fireNext())
+    let drawn = try await wait(renderer) { $0.draws == 1 && !$0.pending }
+    #expect(drawn.requests == 2 && !drawn.wanted && !drawn.scheduled)
+    let output = try #require(await renderer.generatedDrawableBytesForValidation())
+    #expect(output.count == 64 * 64 * 4)
+    #expect(output[0] == 0 && output[1] == 0 && output[2] == 255 && output[3] == 255)
+  }
+
   @Test @MainActor func closeCancelsAPendingRetryAndStaleCallbacksCannotAcquire() async throws {
     let script = AcquisitionScript([false, true])
     let renderer = try SharedFrameMetalRenderer(presentationActive: true)

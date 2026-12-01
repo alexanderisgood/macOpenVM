@@ -1,0 +1,40 @@
+--- a/ui/mvo-shared-frame.c
++++ b/ui/mvo-shared-frame.c
+@@ -27,6 +27,7 @@
+     bool lease_replaces_epoch;
+     int current_slot, pending_slot, buffered_slot;
+     uint64_t buffered_generation;
++    bool buffered_is_latest;
+     int64_t buffered_at;
+     bool direct_metal;
+     bool reported_metal;
+@@ -243,7 +244,8 @@
+         s->buffered_slot = -1;
+         if (s->buffered_generation > s->last_generation &&
+             s->buffered_generation >= s->source_generation &&
+-            qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - s->buffered_at <= snapshot_max_age_ns) {
++            (s->buffered_is_latest ||
++             qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - s->buffered_at <= snapshot_max_age_ns)) {
+             publish_frame(s, slot, s->buffered_generation);
+             return;
+         }
+@@ -343,6 +345,11 @@
+                              void *texture, uint32_t width, uint32_t height,
+                              uint32_t x, uint32_t y, void (*refresh)(void *))
+ {
++    /* The host-owned copy stays current through idle time, but a later
++     * flush can supersede it even when backpressure suppresses a new copy. */
++    if (s && console == selected_console && s->source_owner == owner) {
++        s->buffered_is_latest = false;
++    }
+     if (s && s->lease_ops) {
+         if (console == selected_console && s->lease_owner == owner &&
+             s->width == width && s->height == height) {
+@@ -383,6 +390,7 @@
+                                    width, height, x, y)) {
+             s->buffered_slot = slot;
+             s->buffered_generation = ++s->generation;
++            s->buffered_is_latest = true;
+             s->buffered_at = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+         }
+         return true;

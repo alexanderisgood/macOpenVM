@@ -65,7 +65,7 @@ public final class SharedFrameClient: @unchecked Sendable {
   public let connectionEpoch: UUID
   private let socketURL: URL
   private let expectedIdentity: RFBEndpointIdentity
-  private let queue = DispatchQueue(label: "local.macOpenVM.shared-frame", qos: .userInitiated)
+  private let queue = DispatchQueue(label: "local.macOpenVM.shared-frame", qos: .userInteractive)
   private let lock = NSLock()
   private var descriptor: Int32 = -1
   private var closed = false
@@ -161,6 +161,9 @@ public final class SharedFrameClient: @unchecked Sendable {
           }
           frameWaiter = waiter
           do {
+            // A ready socket can precede the producer's first scanout. Keep
+            // the ordinary idle behavior only after a frame has arrived.
+            if sequence == 0 { armDeadline() }
             var header = MVOSharedFrameHeader()
             header.kind = UInt32(MVO_SF_REQUEST)
             setEpoch(&header, streamEpoch)
@@ -324,9 +327,15 @@ public final class SharedFrameClient: @unchecked Sendable {
       guard decoded == 1 else { throw RFBClientError.malformedMessage }
       try handle(header)
       mvo_sf_receive_clear(&receive)
-      timer?.cancel()
-      timer = nil
-      deadline = nil
+      if sequence == 0, frameWaiter != nil {
+        // A pool attachment alone does not prove a frame is available. Keep
+        // the original deadline, or start one when a live pool is replaced.
+        armDeadline()
+      } else {
+        timer?.cancel()
+        timer = nil
+        deadline = nil
+      }
     }
   }
   private func handle(_ h: MVOSharedFrameHeader) throws {
@@ -418,8 +427,15 @@ public final class SharedFrameClient: @unchecked Sendable {
       var header = h
       mvo_sf_encode(&header, address)
       if var next { mvo_sf_encode(&next, address.advanced(by: size)) }
-      guard Darwin.send(descriptor, address, byteCount, 0) == byteCount else {
-        throw RFBClientError.disconnected
+      var offset = 0
+      while offset < byteCount {
+        let written = Darwin.send(descriptor, address.advanced(by: offset), byteCount - offset, 0)
+        if written < 0 {
+          if errno == EINTR { continue }
+          throw RFBClientError.disconnected
+        }
+        guard written > 0 else { throw RFBClientError.disconnected }
+        offset += written
       }
     }
   }
@@ -449,12 +465,36 @@ public final class SharedFrameClient: @unchecked Sendable {
     withUnsafeMutableBytes(of: &address.sun_path) {
       $0.copyBytes(from: Array(socketURL.path.utf8) + [0])
     }
-    let result = withUnsafePointer(to: &address) { p in
-      p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-        Darwin.connect(value, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+    var result: Int32 = -1
+    var lastError: Int32 = 0
+    while true {
+      result = withUnsafePointer(to: &address) { p in
+        p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          Darwin.connect(value, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
       }
+      if result == 0 { break }
+      lastError = errno
+      if lastError == EINTR { continue }
+      if lastError == EINPROGRESS {
+        var pollFD = pollfd(fd: value, events: Int16(POLLOUT), revents: 0)
+        var polled: Int32 = -1
+        repeat {
+          polled = Darwin.poll(&pollFD, 1, 5_000)
+        } while polled < 0 && errno == EINTR
+        guard polled == 1 else { throw RFBClientError.posix(polled == 0 ? ETIMEDOUT : errno) }
+        var socketError: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(value, SOL_SOCKET, SO_ERROR, &socketError, &length) == 0 else {
+          throw RFBClientError.posix(errno)
+        }
+        guard socketError == 0 else { throw RFBClientError.posix(socketError) }
+        result = 0
+        break
+      }
+      throw RFBClientError.posix(lastError)
     }
-    guard result == 0 else { throw RFBClientError.posix(errno) }
+    guard result == 0 else { throw RFBClientError.posix(lastError) }
     var uid: uid_t = 0
     var gid: gid_t = 0
     guard getpeereid(value, &uid, &gid) == 0, uid == geteuid(), try endpoint() == expectedIdentity

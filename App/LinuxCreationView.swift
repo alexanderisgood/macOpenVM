@@ -14,7 +14,9 @@ import SwiftUI
   init(session: DesktopSession) {
     self.session = session
     nonce = session.creationDraftNonce
-    _draft = StateObject(wrappedValue: LinuxCreationDraft(host: .current))
+    let draft = LinuxCreationDraft(host: .current)
+    draft.media = session.creationImage
+    _draft = StateObject(wrappedValue: draft)
   }
 
   var body: some View {
@@ -22,80 +24,41 @@ import SwiftUI
       VStack(spacing: 0) {
         ScrollView {
           VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .top, spacing: 16) {
-              VStack(alignment: .leading, spacing: 8) {
-                Text("New Linux VM").font(.largeTitle.weight(.semibold))
-                  .accessibilityAddTraits(.isHeader)
-                Text("Choose an image, a home for the VM and its hardware.")
-                  .font(.callout).vmSupportingText()
-              }
-              Spacer(minLength: 0)
-              VMGlassBadge(title: "Experimental", symbol: "flask")
-            }
-            VMContentCard("Name") {
-              TextField("VM name", text: $draft.name)
-                .accessibilityLabel("VM name")
-            }
-            VMContentCard("Installation") {
-              HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 5) {
-                  Text("ARM64 Linux image").font(.callout.weight(.medium))
-                  Text(draft.media?.lastPathComponent ?? "Select your installation image")
-                    .font(.callout).vmSupportingText()
-                    .lineLimit(2).truncationMode(.middle)
-                    .help(draft.media?.path ?? "Choose a lawfully obtained ARM64 Linux ISO")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Choose ARM64 ISO…", systemImage: "opticaldisc") {
-                  session.chooseCreationDraftLocation(folder: false, nonce: nonce) {
-                    draft.media = $0
-                  }
-                }.vmGlassControl()
-              }
-              Divider()
-              HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 5) {
-                  Text("Destination").font(.callout.weight(.medium))
-                  Text(draft.parent?.path ?? "Select a folder for the new VM")
-                    .font(.callout).vmSupportingText()
-                    .lineLimit(2).truncationMode(.middle)
-                    .help(draft.parent?.path ?? "Choose the parent folder for a new VM")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Choose destination…", systemImage: "folder") {
-                  session.chooseCreationDraftLocation(folder: true, nonce: nonce) {
-                    draft.parent = $0
-                  }
-                }.vmGlassControl()
-              }
-              Text("Use an ARM64 Linux installation image with EFI boot support.")
-                .font(.caption).vmSupportingText()
-            }
-            VMContentCard("Hardware") {
-              LabeledContent("Virtual CPUs") {
-                TextField("CPUs", text: $draft.cpuCountText)
-                  .accessibilityLabel("Virtual CPUs").frame(width: 140)
-              }
-              LabeledContent("Memory (GiB)") {
-                TextField("Memory (GiB)", text: $draft.memoryGiBText)
-                  .accessibilityLabel("Memory in GiB").frame(width: 140)
-              }
+            Text("New VM").font(.largeTitle.weight(.semibold))
+              .accessibilityAddTraits(.isHeader)
+            VMCreationFilesView(
+              session: session, nonce: nonce, profile: .linux, name: $draft.name,
+              image: $draft.media, destination: $draft.parent)
+            VMContentCard("Hardware & storage") {
               LabeledContent("Disk capacity (GiB)") {
                 TextField("Disk capacity (GiB)", text: $draft.diskGiBText)
                   .accessibilityLabel("Disk capacity in GiB").frame(width: 140)
+              }
+              // Zero suppresses only the growth advisory; preparation parses the raw text again.
+              CreationStorageCapacityView(
+                advisor: capacity, parent: draft.parent, diskGiB: draft.parsedDiskGiB ?? 0)
+              Divider()
+              Text("\(draft.cpuCountText) CPUs · \(draft.memoryGiBText) GiB memory")
+                .font(.callout.weight(.medium))
+              DisclosureGroup("Customize hardware") {
+                LabeledContent("Virtual CPUs") {
+                  TextField("CPUs", text: $draft.cpuCountText)
+                    .accessibilityLabel("Virtual CPUs").frame(width: 140)
+                }
+                LabeledContent("Memory (GiB)") {
+                  TextField("Memory (GiB)", text: $draft.memoryGiBText)
+                    .accessibilityLabel("Memory in GiB").frame(width: 140)
+                }
+                Text(
+                  "This Mac has \(host.cpuCount) CPUs and \(host.memoryBytes / 1_073_741_824) GiB RAM. The VM can use up to half of the Mac’s memory."
+                )
+                .font(.caption).vmSupportingText()
               }
               if let message = draft.numericError(host: host) {
                 Label(message, systemImage: "exclamationmark.triangle")
                   .font(.callout).fixedSize(horizontal: false, vertical: true)
                   .accessibilityLabel("Hardware input error: \(message)")
               }
-              // Zero suppresses only the growth advisory; preparation parses the raw text again.
-              CreationStorageCapacityView(
-                advisor: capacity, parent: draft.parent, diskGiB: draft.parsedDiskGiB ?? 0)
-              Text(
-                "This Mac has \(host.cpuCount) CPUs and \(host.memoryBytes / 1_073_741_824) GiB RAM. Allocation must leave host capacity and use at most half of host RAM."
-              )
-              .font(.caption).vmSupportingText()
             }
             VMContentCard("Networking") {
               Toggle("Enable shared networking (experimental)", isOn: $draft.sharedNetwork)
@@ -106,10 +69,6 @@ import SwiftUI
               )
               .font(.caption).vmSupportingText()
             }
-            Text(
-              "Creation preserves existing VMs. An interrupted creation retains its new folder for inspection."
-            )
-            .font(.caption).vmSupportingText()
           }
           .textFieldStyle(.roundedBorder).controlSize(.large)
           .frame(maxWidth: 740, alignment: .leading)

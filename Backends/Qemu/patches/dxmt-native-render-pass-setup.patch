@@ -1,0 +1,152 @@
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -502,41 +502,51 @@
+   struct unixcall_generic_obj_uint64_obj_ret *params = obj;
+   struct WMTRenderPassInfo *info = (struct WMTRenderPassInfo *)params->arg;
+   MTLRenderPassDescriptor *descriptor = [[MTLRenderPassDescriptor alloc] init];
++  MTLRenderPassColorAttachmentDescriptorArray *colors = descriptor.colorAttachments;
+   for (unsigned i = 0; i < 8; i++) {
+-    descriptor.colorAttachments[i].clearColor = MTLClearColorMake(
+-        info->colors[i].clear_color.r, info->colors[i].clear_color.g, info->colors[i].clear_color.b,
+-        info->colors[i].clear_color.a
+-    );
+-    descriptor.colorAttachments[i].level = info->colors[i].level;
+-    descriptor.colorAttachments[i].slice = info->colors[i].slice;
+-    descriptor.colorAttachments[i].depthPlane = info->colors[i].depth_plane;
+-    descriptor.colorAttachments[i].texture = (id<MTLTexture>)info->colors[i].texture;
+-    descriptor.colorAttachments[i].loadAction = (MTLLoadAction)info->colors[i].load_action;
+-    descriptor.colorAttachments[i].storeAction = (MTLStoreAction)info->colors[i].store_action;
+-    descriptor.colorAttachments[i].resolveTexture = (id<MTLTexture>)info->colors[i].resolve_texture;
+-    descriptor.colorAttachments[i].resolveLevel = info->colors[i].resolve_level;
+-    descriptor.colorAttachments[i].resolveSlice = info->colors[i].resolve_slice;
+-    descriptor.colorAttachments[i].resolveDepthPlane = info->colors[i].resolve_depth_plane;
++    if (!info->colors[i].texture)
++      continue;
++    MTLRenderPassColorAttachmentDescriptor *color = colors[i];
++    color.texture = (id<MTLTexture>)info->colors[i].texture;
++    color.level = info->colors[i].level;
++    color.slice = info->colors[i].slice;
++    color.depthPlane = info->colors[i].depth_plane;
++    color.loadAction = (MTLLoadAction)info->colors[i].load_action;
++    color.storeAction = (MTLStoreAction)info->colors[i].store_action;
++    if (info->colors[i].load_action == WMTLoadActionClear) {
++      color.clearColor = MTLClearColorMake(
++          info->colors[i].clear_color.r, info->colors[i].clear_color.g, info->colors[i].clear_color.b,
++          info->colors[i].clear_color.a
++      );
++    }
++    if (info->colors[i].resolve_texture) {
++      color.resolveTexture = (id<MTLTexture>)info->colors[i].resolve_texture;
++      color.resolveLevel = info->colors[i].resolve_level;
++      color.resolveSlice = info->colors[i].resolve_slice;
++      color.resolveDepthPlane = info->colors[i].resolve_depth_plane;
++    }
+   }
+ 
+   if (info->depth.texture) {
+-    descriptor.depthAttachment.clearDepth = info->depth.clear_depth;
+-    descriptor.depthAttachment.depthPlane = info->depth.depth_plane;
+-    descriptor.depthAttachment.level = info->depth.level;
+-    descriptor.depthAttachment.slice = info->depth.slice;
+-    descriptor.depthAttachment.texture = (id<MTLTexture>)info->depth.texture;
+-    descriptor.depthAttachment.loadAction = (MTLLoadAction)info->depth.load_action;
+-    descriptor.depthAttachment.storeAction = (MTLStoreAction)info->depth.store_action;
++    MTLRenderPassDepthAttachmentDescriptor *depth = descriptor.depthAttachment;
++    depth.clearDepth = info->depth.clear_depth;
++    depth.depthPlane = info->depth.depth_plane;
++    depth.level = info->depth.level;
++    depth.slice = info->depth.slice;
++    depth.texture = (id<MTLTexture>)info->depth.texture;
++    depth.loadAction = (MTLLoadAction)info->depth.load_action;
++    depth.storeAction = (MTLStoreAction)info->depth.store_action;
+   }
+ 
+   if (info->stencil.texture) {
+-    descriptor.stencilAttachment.clearStencil = info->stencil.clear_stencil;
+-    descriptor.stencilAttachment.depthPlane = info->stencil.depth_plane;
+-    descriptor.stencilAttachment.level = info->stencil.level;
+-    descriptor.stencilAttachment.slice = info->stencil.slice;
+-    descriptor.stencilAttachment.texture = (id<MTLTexture>)info->stencil.texture;
+-    descriptor.stencilAttachment.loadAction = (MTLLoadAction)info->stencil.load_action;
+-    descriptor.stencilAttachment.storeAction = (MTLStoreAction)info->stencil.store_action;
++    MTLRenderPassStencilAttachmentDescriptor *stencil = descriptor.stencilAttachment;
++    stencil.clearStencil = info->stencil.clear_stencil;
++    stencil.depthPlane = info->stencil.depth_plane;
++    stencil.level = info->stencil.level;
++    stencil.slice = info->stencil.slice;
++    stencil.texture = (id<MTLTexture>)info->stencil.texture;
++    stencil.loadAction = (MTLLoadAction)info->stencil.load_action;
++    stencil.storeAction = (MTLStoreAction)info->stencil.store_action;
+   }
+ 
+   descriptor.defaultRasterSampleCount = info->default_raster_sample_count;
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -1344,6 +1344,13 @@
+       auto render = reinterpret_cast<RenderEncoderData *>(former);
+       auto clear = reinterpret_cast<ClearEncoderData *>(latter);
+ 
++      if (!clear->clear_dsv && clear->array_length == render->render_target_array_length) {
++        auto color = isClearColorSignatureMatched(clear, render);
++        if (color && color->store_action == WMTStoreActionStore &&
++            !color->level && !color->slice && !color->depth_plane)
++          color->store_action = WMTStoreActionDontCare;
++      }
++
+       // DontCare can be used because it's going to be cleared anyway
+       // just keep in mind DontCare != DontStore
+       if (clear->clear_dsv & 1 && render->depth.attachment == clear->attachment)
+@@ -1368,6 +1375,23 @@
+       }
+     }
+     return hasDataDependency(latter, former) ? DXMT_ENCODER_LIST_OP_SYNCHRONIZE : DXMT_ENCODER_LIST_OP_SWAP;
++  }
++
++  if (former->type == EncoderType::Clear) {
++    auto early = static_cast<ClearEncoderData *>(former);
++    auto late = static_cast<ClearEncoderData *>(latter);
++    const bool covers_aspects =
++        early->clear_dsv == 0 ? late->clear_dsv == 0
++                              : (early->clear_dsv & late->clear_dsv) == early->clear_dsv;
++    if (covers_aspects && early->attachment == late->attachment &&
++        early->array_length == late->array_length) {
++      late->fence_update.merge(early->fence_update);
++      late->fence_wait.merge(early->fence_wait);
++      late->fence_wait.subtract(early->fence_update);
++      currentFrameStatistics().clear_pass_optimized++;
++      early->~ClearEncoderData();
++      return DXMT_ENCODER_LIST_OP_CONSUMED_FORMER;
++    }
+   }
+ 
+   if (former->type == EncoderType::Render) {
+@@ -1432,6 +1456,29 @@
+       r0->~RenderEncoderData();
+       return DXMT_ENCODER_LIST_OP_CONSUMED_FORMER;
+     }
++
++    if (!hasDataDependency(latter, former))
++      return DXMT_ENCODER_LIST_OP_SWAP;
++
++    // The later pass may have absorbed an explicit clear. Earlier
++    // consumers already stop the scheduler before this pass is reached.
++    if (r0->render_target_array_length == r1->render_target_array_length &&
++        r0->render_target_width <= r1->render_target_width &&
++        r0->render_target_height <= r1->render_target_height) {
++      for (unsigned i = 0; i < r1->render_target_count; ++i) {
++        const auto &cleared = r1->colors[i];
++        if (!cleared.attachment || cleared.load_action != WMTLoadActionClear)
++          continue;
++        for (unsigned j = 0; j < r0->render_target_count; ++j) {
++          auto &stored = r0->colors[j];
++          if (stored.attachment == cleared.attachment && stored.store_action == WMTStoreActionStore &&
++              stored.level == cleared.level && stored.slice == cleared.slice &&
++              stored.depth_plane == cleared.depth_plane)
++            stored.store_action = WMTStoreActionDontCare;
++        }
++      }
++    }
++    return DXMT_ENCODER_LIST_OP_SYNCHRONIZE;
+   }
+ 
+   return hasDataDependency(latter, former) ? DXMT_ENCODER_LIST_OP_SYNCHRONIZE : DXMT_ENCODER_LIST_OP_SWAP;

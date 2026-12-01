@@ -168,3 +168,8 @@ License basis: Upstream project license
  *        glXQueryVersion queries."
  */
 
+
+epoxy:src/dispatch_common.c
+ * Copyright © 2013-2014 Intel Corporation
+ * The above copyright notice and this permission notice (including the next
+ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER

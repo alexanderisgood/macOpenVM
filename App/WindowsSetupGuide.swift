@@ -13,8 +13,8 @@ struct WindowsSetupGuideButton: View {
   }
 }
 
-/// Read-only help stays available beside the running guest. Attachment and
-/// networking still go through the selected VM's existing stopped controls.
+/// Help stays available beside a running guest. Configuration remains in
+/// the existing stopped-VM settings and Guest Tools windows.
 @MainActor struct WindowsSetupGuide: View {
   @ObservedObject var session: DesktopSession
 
@@ -25,34 +25,6 @@ struct WindowsSetupGuideButton: View {
           .accessibilityAddTraits(.isHeader)
         Text("Use your Windows 11 ARM64 ISO. Guest Tools supplies the matching drivers separately.")
           .font(.callout).vmSupportingText()
-        VMContentCard("Install all matching drivers") {
-          WindowsGuestToolsButton()
-          Text(
-            "Prepare Guest Tools, start Windows, then open Install macOpenVM Tools on its disc. Choose Install once to set up networking, guest communication when available, and the graphics driver for this VM."
-          )
-          Text(
-            "If graphics says Not detected, setup is incomplete. Choose Restart in Windows, then retry. The steps below help when Windows Setup needs networking before you reach the desktop."
-          )
-          .font(.callout).vmSupportingText()
-        }
-        VMContentCard("Keep storage efficient") {
-          Text(
-            "New VMs use a sparse disk: the capacity limit is not space reserved on your Mac. CPU and memory start with recommendations for your Mac."
-          )
-          Text(
-            "In Guest Tools, leave Save disk space selected to turn off Windows hibernation and Fast Startup and reclaim unused blocks. This preserves paging, Windows Recovery and your files. Use Storage settings in the installer to inspect Windows disk usage."
-          )
-          .font(.callout).vmSupportingText()
-        }
-        VMContentCard("Use added disk space") {
-          Text(
-            "After expanding the virtual disk, start Windows. Right-click Start, open Disk Management, then right-click C: and choose Extend Volume."
-          )
-          Text(
-            "If a recovery partition separates C: from the unallocated space, Extend Volume is unavailable. You can make a separate volume in the unallocated space or have the recovery partition relocated to expand C:."
-          )
-          .font(.callout).vmSupportingText()
-        }
         if let configuration = session.configuration, session.usesWindowsDriverDisc {
           VMContentCard("Selected VM: \(configuration.name)") {
             LabeledContent("Networking") {
@@ -68,22 +40,46 @@ struct WindowsSetupGuideButton: View {
           }
         }
         VMContentCard("1. Enable the network adapter") {
-          Text("Stop the VM. Choose Machine → Networking Settings, select Shared, then Save.")
+          Text(
+            "Windows 11 Home and Pro for personal use require internet access and a Microsoft account during setup."
+          )
+          if let url = URL(
+            string: "https://www.microsoft.com/en-us/windows/windows-11-specifications")
+          {
+            Link("Windows 11 setup requirements", destination: url)
+          }
+          if session.usesWindowsDriverDisc {
+            Button("Open Networking Settings…", systemImage: "network") {
+              session.showWindowsSetupNetworkSettings()
+            }
+            .vmGlassControl().disabled(!session.canEditNetworkSettings)
+          }
+          Text(
+            "With the Windows VM stopped, open Machine → Networking Settings, select Shared, and save."
+          )
           Text(
             "Shared networking lets Windows use your local network and internet connection. Disconnected removes the adapter, so a driver alone cannot get Windows online."
           )
           .font(.callout).vmSupportingText()
         }
         VMContentCard("2. Attach the driver disc") {
+          WindowsGuestToolsButton().vmGlassControl()
           Text(
-            "While the VM is stopped, choose Machine → Install Guest Tools → Prepare Guest Tools. Then start Windows."
+            "While the VM is stopped, open Guest Tools and choose Prepare Guest Tools."
           )
           Text(
             "The app selects the matching disc when it is available. You do not need to find a folder on your Mac."
           )
           .font(.callout).vmSupportingText()
         }
-        VMContentCard("3. Install the network driver in Windows") {
+        VMContentCard("3. Start Windows Setup") {
+          Text("Start the VM and press Return at the prompt to boot from CD or DVD.")
+          Text(
+            "If the prompt expires, press Return to open the firmware boot menu. Choose the first USB drive and press Return again when Windows asks to boot from the DVD."
+          )
+          .font(.callout).vmSupportingText()
+        }
+        VMContentCard("4. Install the network driver in Windows") {
           Text(
             "At “Let’s connect you to a network”, choose Install driver. Browse to the driver disc, open drivers → netkvm, and select that folder."
           )
@@ -96,7 +92,28 @@ struct WindowsSetupGuideButton: View {
           )
           .font(.callout).vmSupportingText()
         }
-        VMContentCard("Get drivers or more help") {
+        VMContentCard("Install all matching drivers") {
+          Text(
+            "At the Windows desktop, open Install macOpenVM Tools from the Guest Tools disc. Choose Install once to set up networking, guest communication when available, and the graphics driver for this VM."
+          )
+          Text(
+            "If graphics says Not detected, setup is incomplete. Choose Restart in Windows, then retry."
+          )
+          .font(.callout).vmSupportingText()
+        }
+        VMContentCard("Keep storage efficient") {
+          Text(
+            "New VMs use a sparse disk: the capacity limit is not space reserved on your Mac. CPU and memory start with recommendations for your Mac."
+          )
+          Text(
+            "In Guest Tools, leave Save disk space selected to turn off Windows hibernation and Fast Startup and reclaim unused blocks. This preserves paging, Windows Recovery and your files. Use Storage settings in the installer to inspect Windows disk usage."
+          )
+          .font(.callout).vmSupportingText()
+        }
+        VMContentCard("Use added disk space") {
+          WindowsStorageGuideButton().vmGlassControl()
+        }
+        VMContentCard("Driver downloads") {
           if let url = URL(
             string:
               "https://github.com/alexanderisgood/macOpenVM/releases/tag/windows-arm64-virtio-0.1.302-1"
@@ -108,14 +125,9 @@ struct WindowsSetupGuideButton: View {
           )
           .font(.callout).vmSupportingText()
           Text(
-            "The download is a ZIP, not an attachable disc. If the app cannot find its driver disc or Windows runtime, see the setup guide. Public source builds do not yet supply a complete Windows runtime."
+            "The ZIP contains standalone drivers. To attach a disc, choose Prepare Guest Tools in macOpenVM."
           )
           .font(.callout).vmSupportingText()
-          if let url = URL(
-            string: "https://github.com/alexanderisgood/macOpenVM/blob/main/docs/windows-setup.md")
-          {
-            Link("Open the Windows setup guide", destination: url)
-          }
         }
       }
       .textSelection(.enabled)
@@ -125,5 +137,40 @@ struct WindowsSetupGuideButton: View {
     }
     .frame(minWidth: 480, minHeight: 360)
     .background(Color(nsColor: .windowBackgroundColor))
+  }
+}
+
+struct WindowsStorageGuideButton: View {
+  @Environment(\.openWindow) private var openWindow
+
+  var body: some View {
+    Button("Use Added Space in Windows…") { openWindow(id: "windows-storage") }
+  }
+}
+
+struct WindowsStorageGuide: View {
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        Text("Use added space in Windows")
+          .font(.title.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        Text(
+          "In Windows, right-click Start and choose Disk Management. Find the disk containing the C: drive."
+        )
+        VMContentCard("Unallocated space is immediately after C:") {
+          Text("Right-click C: and choose Extend Volume. Use the default size and select Finish.")
+        }
+        VMContentCard("A recovery partition is between C: and the added space") {
+          Text(
+            "Right-click the black Unallocated block and choose New Simple Volume. Keep the default size, drive letter and NTFS format. Select Finish and open File Explorer to see the new drive under This PC."
+          )
+        }
+        Text("If the added space is missing, choose Action → Rescan Disks in Disk Management.")
+          .font(.callout).vmSupportingText()
+      }
+      .padding(24)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .frame(minWidth: 420, minHeight: 320)
   }
 }

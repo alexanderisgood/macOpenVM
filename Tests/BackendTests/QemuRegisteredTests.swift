@@ -145,6 +145,40 @@ private struct RegisteredFixture {
 }
 
 @Suite(.serialized) struct QemuRegisteredTests {
+  @Test func guestEL2PreservesDevicesAndSkipsTheFirmwareCountdown() throws {
+    let f = try RegisteredFixture()
+    defer { f.close() }
+    let endpoints = try QemuRegisteredEndpoints(directory: f.sockets)
+    let r = f.resources
+    let accelerated = try ReviewedQemuLaunchResources(
+      creation: r.creation, libraries: r.libraries, qemuImports: r.qemuImports,
+      swtpmImports: r.swtpmImports, systemImports: r.systemImports,
+      acceleratedDisplay: .init(initialPixels: .init(width: 1920, height: 1080)),
+      renderServer: .init(
+        url: r.runtimeQemu.url, byteCount: r.runtimeQemu.byteCount,
+        sha256: r.runtimeQemu.sha256, imports: r.qemuImports))
+    for resources in [r, accelerated] {
+      func plan(_ nested: Bool?) throws -> [String] {
+        var configuration = f.configuration
+        configuration.nestedVirtualization = nested
+        return try QemuRegisteredPlan.arguments(
+          configuration: configuration, directory: f.vm,
+          resources: resources, endpoints: endpoints, secureBootEnabled: true
+        ).0
+      }
+      let baseline = try plan(nil)
+      #expect(try plan(false) == baseline)
+      let machine = try #require(baseline.firstIndex(of: "-machine")) + 1
+      var expected = baseline
+      #expect(expected[machine].hasSuffix(",virtualization=off"))
+      expected[machine] = expected[machine].replacingOccurrences(
+        of: "virtualization=off",
+        with: "virtualization=on")
+      expected += ["-boot", "menu=on,splash-time=0"]
+      #expect(try plan(true) == expected)
+    }
+  }
+
   @Test func playbackRequiresReviewedRuntimeAndExposesNoCaptureDevice() throws {
     let f = try RegisteredFixture()
     defer { f.close() }
@@ -259,28 +293,35 @@ private struct RegisteredFixture {
     expected[try #require(expected.firstIndex(of: "-accel")) + 1] = "hvf,ipa-granule=4k"
     #expect(after.0 == expected && after.1 == before.1)
     #expect(!after.0.contains("ramfb,id=display0"))
-    let separated = try ReviewedQemuLaunchResources(
-      creation: r.creation, libraries: r.libraries, qemuImports: r.qemuImports,
-      swtpmImports: r.swtpmImports, systemImports: r.systemImports,
-      acceleratedDisplay: ReviewedQemuAcceleratedDisplay(
-        initialPixels: pixels, separateFirmware: true, hostWindow: .fourGiB),
-      renderServer: server)
-    let separatedPlan = try QemuRegisteredPlan.arguments(
-      configuration: f.configuration, directory: f.vm, resources: separated, endpoints: endpoints)
     var diagnostic = before.0
     diagnostic[try #require(diagnostic.firstIndex(of: "-vnc")) + 1] += ",active-refresh-ms=200"
     diagnostic[try #require(diagnostic.firstIndex(of: "-display")) + 1] =
       "egl-headless,gl=es,damage-readback=on"
     diagnostic[try #require(diagnostic.firstIndex(of: "-accel")) + 1] = "hvf,ipa-granule=4k"
-    diagnostic += [
-      "-device",
-      "virtio-gpu-gl-pci,id=display1,disable-legacy=on,disable-modern=off,neptune=on,blob=on,hostmem=4G,edid=on,edid-refresh-rate=60000,edid-4k=on,max_outputs=1,xres=3456,yres=2064,romfile=",
+    let windows: [(ReviewedQemuAcceleratedDisplay.HostWindow, String)] = [
+      (.twoGiB, "2G"), (.fourGiB, "4G"), (.eightGiB, "8G"),
     ]
-    #expect(separatedPlan.0 == diagnostic && separatedPlan.1 == before.1)
-    #expect(separatedPlan.0.contains("ramfb,id=display0"))
+    for (window, value) in windows {
+      let separated = try ReviewedQemuLaunchResources(
+        creation: r.creation, libraries: r.libraries, qemuImports: r.qemuImports,
+        swtpmImports: r.swtpmImports, systemImports: r.systemImports,
+        acceleratedDisplay: ReviewedQemuAcceleratedDisplay(
+          initialPixels: pixels, separateFirmware: true, hostWindow: window),
+        renderServer: server)
+      let separatedPlan = try QemuRegisteredPlan.arguments(
+        configuration: f.configuration, directory: f.vm, resources: separated, endpoints: endpoints)
+      let expected =
+        diagnostic + [
+          "-device",
+          "virtio-gpu-gl-pci,id=display1,disable-legacy=on,disable-modern=off,neptune=on,blob=on,hostmem=\(value),edid=on,edid-refresh-rate=60000,edid-4k=on,max_outputs=1,xres=3456,yres=2064,romfile=",
+        ]
+      #expect(separatedPlan.0 == expected && separatedPlan.1 == before.1)
+      #expect(separatedPlan.0.contains("ramfb,id=display0"))
+    }
     #expect(display.hostWindow == .oneGiB)
     #expect(display.refreshRate == .hz60)
     #expect(ReviewedQemuAcceleratedDisplay.HostWindow(rawValue: "3G") == nil)
+    #expect(ReviewedQemuAcceleratedDisplay.HostWindow(rawValue: "16G") == nil)
     #expect(try FileManager.default.contentsOfDirectory(atPath: f.sockets.path).isEmpty)
     #expect(throws: VMError.self) {
       try ReviewedQemuLaunchResources(
@@ -323,6 +364,79 @@ private struct RegisteredFixture {
       #expect(shared.0 == expected)
       #expect(shared.1 == fallback.1)
     }
+  }
+
+  @Test func bundledVulkanEnablesOnlyAcceleratedGraphicsAndChecksTheExactICD() throws {
+    let fixture = try RegisteredFixture()
+    defer { fixture.close() }
+    let root = fixture.root
+    let system = "/usr/lib/libSystem.B.dylib"
+    func writeImage(_ name: String, executable: Bool) throws -> (URL, Data) {
+      let url = root.appendingPathComponent(name)
+      let data = registeredMachO(executable: executable, imports: [system])
+      try data.write(to: url)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: executable ? 0o700 : 0o600], ofItemAtPath: url.path)
+      return (url, data)
+    }
+    let (qemu, qemuBytes) = try writeImage("qemu-system-aarch64", executable: true)
+    let (tpm, tpmBytes) = try writeImage("swtpm-test", executable: true)
+    let (server, serverBytes) = try writeImage("virgl_render_server", executable: true)
+    let names = BundledWindowsVulkan.libraryNames.union(["libvirglrenderer.1.dylib"])
+    let libraries = try names.sorted().map { name in
+      let (url, bytes) = try writeImage(name, executable: false)
+      return ReviewedQemuLibrary(
+        url: url, byteCount: UInt64(bytes.count), sha256: registeredTestHash(bytes),
+        importPaths: ["@loader_path/" + name], dependencies: [system])
+    }
+    let qemuResource = ReviewedQemuResource(
+      role: .qemu, url: qemu, byteCount: UInt64(qemuBytes.count),
+      sha256: registeredTestHash(qemuBytes))
+    let tpmResource = ReviewedQemuResource(
+      role: .swtpm, url: tpm, byteCount: UInt64(tpmBytes.count),
+      sha256: registeredTestHash(tpmBytes))
+    let creation = try ReviewedQemuCreationResources(
+      resources: fixture.resources.creation.resources.filter {
+        $0.role != .qemu && $0.role != .swtpm
+      } + [qemuResource, tpmResource])
+    let resources = try ReviewedQemuLaunchResources(
+      creation: creation, libraries: libraries, qemuImports: [system], swtpmImports: [system],
+      systemImports: [system], runtimeQemu: qemuResource,
+      renderServer: .init(
+        url: server, byteCount: UInt64(serverBytes.count), sha256: registeredTestHash(serverBytes),
+        imports: [system]), coLocatedDirectory: root, bundledVulkan: true)
+    let icd = root.appendingPathComponent(BundledWindowsVulkan.icdName)
+    let descriptor = """
+      {
+        "file_format_version": "1.0.0",
+        "ICD": {
+          "api_version": "1.4.0",
+          "library_path": "./libmacopenvm-vulkan-kosmickrisp.dylib"
+        }
+      }
+
+      """
+    try Data(descriptor.utf8).write(to: icd)
+    try resources.verify(hostMajor: 27) { _, _ in }
+    let endpoints = try QemuRegisteredEndpoints(directory: fixture.sockets)
+    func arguments(_ selected: ReviewedQemuLaunchResources) throws -> [String] {
+      try QemuRegisteredPlan.arguments(
+        configuration: fixture.configuration, directory: fixture.vm, resources: selected,
+        endpoints: endpoints
+      ).0
+    }
+    #expect(resources.activeVulkanICD == nil)
+    #expect(try arguments(resources).allSatisfy { !$0.contains("venus=on") })
+    for separateFirmware in [false, true] {
+      let selected = try resources.selectingWorkerDevices(
+        acceleratedDisplay: .init(
+          initialPixels: PixelSize(width: 1280, height: 800), separateFirmware: separateFirmware))
+      #expect(selected.activeVulkanICD == icd)
+      #expect(try arguments(selected).filter { $0.hasSuffix(",venus=on") }.count == 1)
+    }
+    let changed = descriptor.replacingOccurrences(of: "./libmacopenvm", with: "/other")
+    try Data(changed.utf8).write(to: icd)
+    #expect(throws: VMError.self) { try resources.verify(hostMajor: 27) { _, _ in } }
   }
   @Test func highRefreshTrialChangesOnlyTheExplicitDisplayTiming() throws {
     let f = try RegisteredFixture()

@@ -1,0 +1,31 @@
+--- a/src/libEGL/libEGL_autogen.cpp
++++ b/src/libEGL/libEGL_autogen.cpp
+@@ -38,8 +38,13 @@
+     }
+ 
+     std::string errorOut;
++#if defined(ANGLE_PLATFORM_MACOS) && defined(MACOPENVM_RELOCATABLE_ANGLE)
++    gEntryPointsLib = OpenSystemLibraryWithExtensionAndGetError(
++        "@loader_path/libGLESv2.dylib", angle::SearchType::SystemDir, &errorOut);
++#else
+     gEntryPointsLib = OpenSystemLibraryAndGetError(ANGLE_DISPATCH_LIBRARY,
+                                                    angle::SearchType::ModuleDir, &errorOut);
++#endif
+     if (gEntryPointsLib)
+     {
+         LoadLibEGL_EGL(GlobalLoad);
+--- a/scripts/generate_entry_points.py
++++ b/scripts/generate_entry_points.py
+@@ -1280,7 +1280,12 @@
+     }
+ 
+     std::string errorOut;
++#if defined(ANGLE_PLATFORM_MACOS) && defined(MACOPENVM_RELOCATABLE_ANGLE)
++    gEntryPointsLib = OpenSystemLibraryWithExtensionAndGetError(
++        "@loader_path/libGLESv2.dylib", angle::SearchType::SystemDir, &errorOut);
++#else
+     gEntryPointsLib = OpenSystemLibraryAndGetError(ANGLE_DISPATCH_LIBRARY, angle::SearchType::ModuleDir, &errorOut);
++#endif
+     if (gEntryPointsLib)
+     {
+         LoadLibEGL_EGL(GlobalLoad);

@@ -15,4 +15,12 @@ enum WindowsDisplayConsole: String, CaseIterable, Identifiable, Sendable {
   var chord: [UInt32] {
     [0xffe3, 0xffe9, self == .firmware ? 0x31 : 0x32]
   }
+
+  static func forStartup(installationMedia: String?, privateDisplayEvaluation: Bool) async -> Self {
+    guard !privateDisplayEvaluation, let installationMedia else { return .gpu }
+    let url = URL(fileURLWithPath: installationMedia)
+    return await Task.detached(priority: .userInitiated) {
+      (try? InstallationISO.prefersFirmwareDisplay(url)) == true ? Self.firmware : Self.gpu
+    }.value
+  }
 }

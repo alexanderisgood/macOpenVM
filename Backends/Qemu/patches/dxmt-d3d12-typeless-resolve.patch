@@ -1,0 +1,57 @@
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -649,9 +649,24 @@
+       return;
+     }
+     MTL_DXGI_FORMAT_DESC metal{};
++    DXGI_FORMAT typeless = DXGI_FORMAT_UNKNOWN;
++    switch (Format) {
++    case DXGI_FORMAT_R8G8B8A8_UNORM:
++    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
++      typeless = DXGI_FORMAT_R8G8B8A8_TYPELESS;
++      break;
++    case DXGI_FORMAT_B8G8R8A8_UNORM:
++    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
++      typeless = DXGI_FORMAT_B8G8R8A8_TYPELESS;
++      break;
++    default:
++      break;
++    }
++    const auto matchesFormat = [&](DXGI_FORMAT resource) {
++      return resource == Format || (typeless != DXGI_FORMAT_UNKNOWN && resource == typeless);
++    };
+     if (FAILED(MTLQueryDXGIFormat(device_->GetMTLDevice(), Format, metal)) ||
+-        Format != from.Format || Format != to.Format || (metal.Flag & MTL_DXGI_FORMAT_TYPELESS) ||
+-        dst->pixelFormat() != metal.PixelFormat || src->pixelFormat() != metal.PixelFormat ||
++        !matchesFormat(from.Format) || !matchesFormat(to.Format) || (metal.Flag & MTL_DXGI_FORMAT_TYPELESS) ||
+         !device_->SupportsColorResolve(metal.PixelFormat)) {
+       recording_status_ = E_NOTIMPL;
+       return;
+@@ -662,8 +677,25 @@
+       recording_status_ = E_OUTOFMEMORY;
+       return;
+     }
+-    auto &source = src->view(src->fullView);
+-    auto &destination = dst->view(dst->fullView);
++    // The resolve operates on the caller's typed interpretation of the
++    // texture data. Keep the full subresource ranges and reuse cached views.
++    const auto typedView = [&](Texture &texture) {
++      if (texture.pixelFormat() == metal.PixelFormat)
++        return texture.fullView;
++      return texture.createView({
++          .format = metal.PixelFormat,
++          .type = texture.textureType(),
++          .miplevelCount = texture.miplevelCount(),
++          .arraySize = texture.arrayLength(),
++      });
++    };
++    if ((src->pixelFormat() != metal.PixelFormat && from.Format != typeless) ||
++        (dst->pixelFormat() != metal.PixelFormat && to.Format != typeless)) {
++      recording_status_ = E_NOTIMPL;
++      return;
++    }
++    auto &source = src->view(typedView(*src));
++    auto &destination = dst->view(typedView(*dst));
+     if (!source.texture || !destination.texture) {
+       recording_status_ = E_FAIL;
+       return;

@@ -6,6 +6,8 @@ import Qemu
 /// Explicit choices for one selected VM. These values are
 /// not VM metadata, resource admission or evidence of an installed guest driver.
 struct WindowsGraphicsSettings: Equatable, Sendable {
+  static let defaultGPUMemory = ReviewedQemuAcceleratedDisplay.HostWindow.fourGiB
+
   enum Mode: CaseIterable, Hashable, Identifiable, Sendable {
     case basic, accelerated
     var id: Self { self }
@@ -23,6 +25,7 @@ struct WindowsGraphicsSettings: Equatable, Sendable {
   var initialWidth = 1920
   var initialHeight = 1080
   var refreshRate: RefreshRate = .hz60
+  var gpuMemory: ReviewedQemuAcceleratedDisplay.HostWindow = Self.defaultGPUMemory
 
   /// Validate only declarative values. A stored refresh request says nothing
   /// about the capabilities of the display currently containing the VM window.
@@ -60,7 +63,7 @@ struct WindowsGraphicsSettings: Equatable, Sendable {
         hostMaximumFramesPerSecond: hostMaximumFramesPerSecond)
     else { return nil }
     return try ReviewedQemuAcceleratedDisplay(
-      initialPixels: display.initialPixels, separateFirmware: true, hostWindow: .fourGiB,
+      initialPixels: display.initialPixels, separateFirmware: true, hostWindow: gpuMemory,
       refreshRate: refreshRate.reviewed)
   }
 

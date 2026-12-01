@@ -229,6 +229,27 @@ private func rfbFormat(_ fd: Int32) throws {
   }
 }
 
+/// A generated 64 × 64 display changes only after Return.
+func rfbActivationRefreshPeer() throws -> RfbPeer {
+  try RfbPeer { fd in
+    var header = rfbServerHeader
+    header[1] = 64
+    header[3] = 64
+    try rfbHandshake(fd, header: header)
+    try rfbFormat(fd)
+    let full: [UInt8] = [3, 0, 0, 0, 0, 0, 0, 64, 0, 64]
+    let rectangle: [UInt8] = [0, 0, 0, 1, 0, 0, 0, 0, 0, 64, 0, 64, 0, 0, 0, 0]
+    guard try rfbRead(fd, 10) == full else { throw RfbPeerError.wire }
+    try rfbWrite(fd, rectangle + [UInt8](repeating: 0, count: 64 * 64 * 4))
+    for down: UInt8 in [1, 0] {
+      guard try rfbRead(fd, 8) == [4, down, 0, 0, 0, 0, 255, 13] else { throw RfbPeerError.wire }
+    }
+    guard try rfbRead(fd, 10) == full else { throw RfbPeerError.wire }
+    try rfbWrite(fd, rectangle + [UInt8](repeating: 127, count: 64 * 64 * 4))
+    try rfbExpectClosed(fd)
+  }
+}
+
 private func withRfbPeer(
   script: @escaping @Sendable (Int32) throws -> Void,
   body: @escaping @Sendable (RfbPeer) async throws -> Void
@@ -1100,6 +1121,32 @@ struct RfbClientTests {
       try await Task.sleep(for: .milliseconds(80))
       let first = try await client.nextFrame()
       #expect(Array(first.rgbaData) == rfbExpectedRGBA)
+      await client.close()
+    }
+  }
+
+  @Test func qemuStandaloneResizeKeepsTheOutstandingPixelRequest() async throws {
+    try await withRfbPeer { fd in
+      try rfbHandshake(fd)
+      try rfbFormat(fd)
+      guard try rfbRead(fd, 10) == rfbFullRequest else { throw RfbPeerError.wire }
+      try rfbWrite(fd, rfbRawHeader + rfbRawPixels)
+      guard try rfbRead(fd, 10) == rfbIncrementalRequest else { throw RfbPeerError.wire }
+      try rfbWrite(fd, [0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 255, 255, 255, 33])
+      try rfbExpectQuiet(fd, milliseconds: 50)
+      var full = rfbRawHeader
+      full[11] = 2
+      try rfbWrite(fd, full + Array(repeating: [UInt8(9), 8, 7, 0], count: 4).flatMap { $0 })
+      try rfbExpectClosed(fd)
+    } body: { peer in
+      let client = RFBClient(socketURL: peer.socketURL, qemuDesktopResizeNotifications: true)
+      try await client.connect()
+      let first = try await client.nextFrame()
+      let resized = try await client.nextFrame()
+      #expect(first.connectionEpoch == resized.connectionEpoch && resized.sequence == 2)
+      #expect(resized.size == PixelSize(width: 2, height: 2))
+      #expect(
+        Array(resized.rgbaData) == Array(repeating: [UInt8(7), 8, 9, 255], count: 4).flatMap { $0 })
       await client.close()
     }
   }

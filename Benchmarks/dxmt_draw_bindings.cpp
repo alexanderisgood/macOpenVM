@@ -60,9 +60,31 @@ static void exercise(Ctx &c, bool checkLayouts) {
   Com<ID3D11DeviceContext> deferred;
   CHECK_HR(test, c.device->CreateDeferredContext(0, &deferred));
   if (checkLayouts) {
+    D3D11_BUFFER_DESC storage{};
+    storage.ByteWidth = storage.StructureByteStride = sizeof(UINT);
+    storage.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    storage.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    Com<ID3D11Buffer> unorderedBuffer;
+    CHECK_HR(test, c.device->CreateBuffer(&storage, nullptr, &unorderedBuffer));
+    Com<ID3D11UnorderedAccessView> unordered;
+    CHECK_HR(test, c.device->CreateUnorderedAccessView(unorderedBuffer, nullptr, &unordered));
     for (bool record : {false, true}) {
       auto *ctx = record ? deferred.p : c.ctx.p;
       setup(ctx);
+      ctx->OMSetRenderTargetsAndUnorderedAccessViews(1, &target, nullptr, 1, 1, &unordered, nullptr);
+      {
+        Com<ID3D11UnorderedAccessView> current;
+        ctx->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 1, 1, &current);
+        CHECK(test, current.p == unordered.p);
+      }
+      // Rebinding the same color attachment still has to clear the UAV range.
+      ctx->OMSetRenderTargets(1, &target, nullptr);
+      {
+        Com<ID3D11UnorderedAccessView> current;
+        ctx->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 1, 1, &current);
+        CHECK(test, !current.p);
+      }
+      ctx->OMSetRenderTargets(1, &target, nullptr);
       // Consume both slot dirty bits, then switch back without rebinding either buffer.
       for (UINT slot : {0u, 1u, 0u}) {
         ctx->IASetInputLayout(layouts[slot]);
@@ -81,6 +103,7 @@ static void exercise(Ctx &c, bool checkLayouts) {
   }
   // Time CPU command recording independently of shader compilation, presentation and GPU execution.
   constexpr unsigned draws = 8192;
+  constexpr unsigned immediateDraws = 2048;
   for (bool rebind : {false, true}) {
     std::array<double, 9> samples;
     for (unsigned trial = 0; trial <= samples.size(); ++trial) {
@@ -104,6 +127,23 @@ static void exercise(Ctx &c, bool checkLayouts) {
     }
     std::sort(samples.begin(), samples.end());
     emit("[RECORD_NS] %s %.2f", rebind ? "rebind" : "draw", samples[samples.size() / 2]);
+
+    for (unsigned trial = 0; trial <= samples.size(); ++trial) {
+      setup(c.ctx.p);
+      c.ctx->Draw(6, 0);
+      const auto start = std::chrono::steady_clock::now();
+      for (unsigned i = 0; i < immediateDraws; ++i) {
+        if (rebind) bind(c.ctx.p);
+        c.ctx->Draw(6, 0);
+      }
+      const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
+      if (trial) samples[trial - 1] = ns / immediateDraws;
+      auto image = readback_tex2d(c, texture, 0, 4);
+      CHECK(test, image.size() == width * width * 4, return);
+      CHECK(test, px_eq(image, width, 16, 16, 0, 255, 0, 255, 0));
+    }
+    std::sort(samples.begin(), samples.end());
+    emit("[RECORD_NS] %s %.2f", rebind ? "immediate-rebind" : "immediate-draw", samples[samples.size() / 2]);
   }
 }
 

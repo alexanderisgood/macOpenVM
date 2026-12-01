@@ -73,13 +73,9 @@ import VMStorage
     try endpoints.requireChildSocketsAbsent()
     let lease = try lock.duplicateForInheritance()
     let mappings = [LeaseSpawn.DescriptorMapping(source: lease.descriptor, target: 200)]
-    let qemu = OwnedProcess.Configuration(
-      executable: plan.qemuExecutable,
-      arguments: plan.qemuArguments + ["-add-fd", "fd=200,set=77,opaque=macopenvm-writer-lease"],
-      workingDirectory: directory,
-      stdoutLog: runDirectory.appendingPathComponent("qemu-stdout.log"),
-      stderrLog: runDirectory.appendingPathComponent("qemu-stderr.log"),
-      environment: plan.environment, inheritedDescriptors: mappings)
+    let qemu = plan.qemuChild(
+      in: runDirectory, arguments: ["-add-fd", "fd=200,set=77,opaque=macopenvm-writer-lease"],
+      inheritedDescriptors: mappings)
     let tpm = OwnedProcess.Configuration(
       executable: plan.swtpmExecutable, arguments: plan.swtpmArguments,
       workingDirectory: directory, stdoutLog: runDirectory.appendingPathComponent("tpm-stdout.log"),

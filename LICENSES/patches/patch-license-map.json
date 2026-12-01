@@ -1,8 +1,43 @@
 {
   "schemaVersion": 1,
-  "auditDate": "2026-11-17",
+  "auditDate": "2026-12-01",
   "scope": "Conservative aggregate license expressions for separately distributed source patches. Per-target notices govern. The original application is covered by the repository-root license.",
   "patches": [
+    {
+      "path": "Backends/Qemu/patches/angle-macos-relocatable-egl.patch",
+      "patchSHA256": "a200c31d2fd984dd357ca20a0c26e46e39e2fb698b4f66c5db445d1c22b14834",
+      "patchBytes": 1170,
+      "license": "BSD-3-Clause",
+      "upstreams": [
+        {
+          "version": "ed78ab6e1a37f4f11583a0bd038f22ec91f3ff10",
+          "url": "https://github.com/utmapp/WebKit/tree/ed78ab6e1a37f4f11583a0bd038f22ec91f3ff10/Source/ThirdParty/ANGLE",
+          "default": "BSD-3-Clause",
+          "family": "angle"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "angle",
+          "target": "src/libEGL/libEGL_autogen.cpp",
+          "newFile": false,
+          "license": "BSD-3-Clause",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "angle:src/libEGL/libEGL_autogen.cpp"
+        },
+        {
+          "upstreamFamily": "angle",
+          "target": "scripts/generate_entry_points.py",
+          "newFile": false,
+          "license": "BSD-3-Clause",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "angle:scripts/generate_entry_points.py"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
     {
       "path": "Backends/Qemu/patches/auth2-strict-timestamp.patch",
       "patchSHA256": "5f5036b56ab412521de1d760d1e2d6e5e85de76d495410ffedb67b26c6ff57f1",
@@ -24,6 +59,196 @@
           "license": "GPL-2.0-or-later",
           "licenseBasis": "QEMU LICENSE point 2: files without a file-specific notice are GPL-2.0-or-later",
           "sourceNoticeKey": "qemu:hw/uefi/var-service-vars.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-apple-silicon-uma-and-discard.patch",
+      "patchSHA256": "4a863fa4f780079eb156f1f1030d7ec91071524fa21dc7bf7f52ebf08df51f43",
+      "patchBytes": 67935,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_buffer.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_buffer.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_def.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_def.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_imm.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_imm.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_impl.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Explicit LGPL-2.1-or-later notice in the modified source",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_impl.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_buffer.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_buffer.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_command_queue.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_command_queue.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_context.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_context.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_context.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_context.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_deptrack.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_deptrack.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_deptrack.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_deptrack.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_resource_initializer.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_resource_initializer.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_resource_initializer.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_resource_initializer.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_ring_bump_allocator.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_ring_bump_allocator.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/unix/winemetal_unix.c",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/unix/winemetal_unix.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-buffer-streaming.patch",
+      "patchSHA256": "8ec8342ed8c78617c1488b8d0760ebec9d224edfcf2d10bf570c9f2c9359716c",
+      "patchBytes": 3878,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_impl.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Explicit LGPL-2.1-or-later notice in the modified source",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_impl.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_imm.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_imm.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_def.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_def.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_state.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_state.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_context.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_context.cpp"
         }
       ],
       "sourceOnly": true,
@@ -156,6 +381,1206 @@
           "license": "LGPL-2.1-or-later AND MIT AND Zlib",
           "licenseBasis": "Current DXMT LICENSE plus file attribution to DXVK zlib and Alexander Bessonov MIT parser; complete retained DXVK notice copied",
           "sourceNoticeKey": "dxmt:src/util/com/com_guid.hpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d11-timestamp-counters.patch",
+      "patchSHA256": "bbb840a5b9070b1e122d206a158faf24d62a1656aecfb33b102452b02ee54456",
+      "patchBytes": 6461,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/Metal.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/Metal.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/unix/winemetal_unix.c",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/unix/winemetal_unix.c"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_occlusion_query.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_occlusion_query.hpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-async-queue.patch",
+      "patchSHA256": "56703964b480ad74a6737d8dd90ff2721377fe5fb83b6933d98e8314755cad6e",
+      "patchBytes": 2117,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_allocator.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_allocator.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_allocator.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_allocator.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_queue.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_queue.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-buffer-aliasing.patch",
+      "patchSHA256": "be37604d818b1a1aa5627f2d1bcf1566fab90d8c16d130dd057192b5f3ea5971",
+      "patchBytes": 9358,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_encoder.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_encoder.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_list.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_list.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_heap.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_heap.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_buffer.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_buffer.hpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-buffer-descriptors.patch",
+      "patchSHA256": "3de17e27601a6dca301372b42fac164ed4b9328fe01b57ff080a1bd638d877bb",
+      "patchBytes": 15664,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_buffer.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_buffer.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_descriptor_heap.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_descriptor_heap.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_descriptor_heap.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_descriptor_heap.hpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-command-list-reuse.patch",
+      "patchSHA256": "dbb8aba71d724e262cc83ce01e4b1f1948960fc509d970131deb30906c018b65",
+      "patchBytes": 1940,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_allocator.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_allocator.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_list.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_list.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-compressed-staging.patch",
+      "patchSHA256": "74ad679b511e5dce1c897f58f30719ab5dc516a487ac52a09f50045f968b366e",
+      "patchBytes": 4102,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_list.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_list.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-compute.patch",
+      "patchSHA256": "56f5d28b82d830c3a3d5e8858f22741e944eb3d929b2dd4adfc938b554a61475",
+      "patchBytes": 24995,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/airconv/dxbc_converter.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/airconv/dxbc_converter.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_allocator.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_allocator.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_allocator.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_allocator.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_encoder.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_encoder.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_list.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_list.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_queue.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_queue.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_root_signature.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_root_signature.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/meson.build",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/meson.build"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_pipeline_compute.cpp",
+          "newFile": true,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_pipeline_compute.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-copyable-footprints.patch",
+      "patchSHA256": "e9d0d12b0bae7183975fbb0a8eee74664010fede4e197ec8745fd85c2cd492ad",
+      "patchBytes": 8261,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-dxil-compute.patch",
+      "patchSHA256": "b8dcbf22cb3c758f586f0075b15fe50f3254c3fb347cadf7e7fa9547bc118eac",
+      "patchBytes": 6009,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_pipeline_compute.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_pipeline_compute.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-dxil-graphics.patch",
+      "patchSHA256": "0d98df4b545c696f7c6fbaf2ac793c8c9820e4c4011f18b39ed28d3d21ef2026",
+      "patchBytes": 13108,
+      "license": "Apache-2.0 AND LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_pipeline_graphics.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_pipeline_graphics.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/dxmt_native_dxil_graphics.hpp",
+          "newFile": true,
+          "license": "Apache-2.0",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "dxmt:src/d3d12/dxmt_native_dxil_graphics.hpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-format-queries.patch",
+      "patchSHA256": "8f6c16b293903b1780c5fe9b61e624d87524941f16adf250d0251751d54d2a11",
+      "patchBytes": 2695,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-multisample-resolve.patch",
+      "patchSHA256": "6f8c67a93df08b03e58de0fe59ac1c1893dbb84f010317d30ba5609e9304bb45",
+      "patchBytes": 4864,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_list.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_list.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-placed-resources.patch",
+      "patchSHA256": "d03ae1f6d17fc045b6fd931a611556dd9a1f3187e4627ca1248ef9b27754c86c",
+      "patchBytes": 27267,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_buffer.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_buffer.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_heap.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_heap.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_texture.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_texture.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_buffer.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_buffer.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_buffer.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_buffer.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_texture.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_texture.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_texture.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_texture.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/unix/winemetal_unix.c",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/unix/winemetal_unix.c"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/winemetal.h",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/winemetal.h"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-resource-allocation-info.patch",
+      "patchSHA256": "dd1e323c6f9182299c383ac0f5e9352a51ba5d30e37a357f0a70dfd7a01a3432",
+      "patchBytes": 7182,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/unix/winemetal_unix.c",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/unix/winemetal_unix.c"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/winemetal.h",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/winemetal.h"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-sampler-heaps.patch",
+      "patchSHA256": "04a2dced443ba29f12a8d346b5b7f49d61d7803ef58778086c3f7109c8ab0005",
+      "patchBytes": 11144,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_descriptor_heap.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_descriptor_heap.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_descriptor_heap.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_descriptor_heap.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-texture-aliasing.patch",
+      "patchSHA256": "f52b2142b4285a4a3ac0580071fcb884fff2ff046d397fe91995e0cb755d203f",
+      "patchBytes": 10333,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_buffer.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_buffer.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_list.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_list.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_heap.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_heap.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_texture.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_texture.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-texture-copy.patch",
+      "patchSHA256": "2f8f31f216724818f551588507f228b84e005368d6b4bf5073214b70baa05073",
+      "patchBytes": 7976,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_list.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_list.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/unix/winemetal_unix.c",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/unix/winemetal_unix.c"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/winemetal.h",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/winemetal.h"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-texture-discard.patch",
+      "patchSHA256": "40fb28c2fd44b33f9465ce23f8d6cade6efd13137c03f62b35f0394509d6e97d",
+      "patchBytes": 3230,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_list.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_list.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-texture-staging.patch",
+      "patchSHA256": "f46c167a99cc2cd14eb2a987dbc4a6cf239adaf4727512b747c4b48361a5f67a",
+      "patchBytes": 6618,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_list.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_list.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-d3d12-typeless-resolve.patch",
+      "patchSHA256": "9c46769e524c0873016d27378d96fcaed3afad36ae1905f172ceec37c0a445b0",
+      "patchBytes": 2349,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_list.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_list.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-draw-bindings.patch",
+      "patchSHA256": "5fcc6e79a0ac904c61ca49e89480d20b97325686d08795f117c1111c4728ddbb",
+      "patchBytes": 18635,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_impl.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Explicit LGPL-2.1-or-later notice in the modified source",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_impl.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_state.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_state.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_buffer.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_buffer.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_context.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_context.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_context.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_context.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_texture.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_texture.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-native-clear-view.patch",
+      "patchSHA256": "e0344b443c3972294e04c11c28bda002e20c8344c4491d03364c544c8dd6629d",
+      "patchBytes": 24110,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_impl.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Explicit LGPL-2.1-or-later notice in the modified source",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_impl.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_command.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_command.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_command.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_command.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_command.metal",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_command.metal"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_format.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_format.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-native-d3d12.patch",
+      "patchSHA256": "ce97d328805f807e2f61d18adedab91b4aca0f021877814649141782f151cefa",
+      "patchBytes": 21990,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "include/native/directx/d3d12.h",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:include/native/directx/d3d12.h"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_buffer.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_buffer.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_list.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_list.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_command_queue.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_command_queue.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_descriptor_heap.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_descriptor_heap.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_device_child.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_device_child.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_fence.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_fence.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_heap.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_heap.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/d3d12_texture.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/d3d12_texture.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d12/meson.build",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d12/meson.build"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-native-draw-recording-fast-paths.patch",
+      "patchSHA256": "c1ff46c9cb42733b3f7678daa6de91b39cfac66b60155ff7aa7367ef7f0b0248",
+      "patchBytes": 4292,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_impl.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Explicit LGPL-2.1-or-later notice in the modified source",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_impl.cpp"
         }
       ],
       "sourceOnly": true,
@@ -375,6 +1800,213 @@
       "notes": []
     },
     {
+      "path": "Backends/Qemu/patches/dxmt-native-overwritten-color-passes.patch",
+      "patchSHA256": "ad1d50f38c05666f46a9179d931aabf0294723d5dc903ff453e062d73ef95d7a",
+      "patchBytes": 5432,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_impl.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Explicit LGPL-2.1-or-later notice in the modified source",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_impl.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_context.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_context.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_context.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_context.hpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-native-pass-scheduling.patch",
+      "patchSHA256": "54c09f23e7ced841ed3f8a809152334353bca8dd11522bc754d2acae462f24eb",
+      "patchBytes": 7860,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_context.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_context.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_context.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_context.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_deptrack.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_deptrack.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_deptrack.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_deptrack.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-native-query-readback.patch",
+      "patchSHA256": "be732f16b367d1624711728d0674ba652855311bd77c6a32197c8d3537d0c4e2",
+      "patchBytes": 8701,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_imm.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_imm.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_query.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_query.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_occlusion_query.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_occlusion_query.hpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-native-render-pass-setup.patch",
+      "patchSHA256": "c50e96d4535ee467671e14fd1266bf8580cd26acd696fbb7cdfa1f7e36967f9c",
+      "patchBytes": 7820,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/unix/winemetal_unix.c",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/unix/winemetal_unix.c"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_context.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_context.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-native-shader-cache-queue.patch",
+      "patchSHA256": "ec584cdbb68fc732ca487a52d51907f24d56d6c7cc946b051df9621a63643489",
+      "patchBytes": 4679,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/unix/cache.c",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/unix/cache.c"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_shader.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_shader.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
       "path": "Backends/Qemu/patches/dxmt-native-shader-throughput.patch",
       "patchSHA256": "6660428eddc95100f6935a4f18cefe61d734f2dbc4d7d3c6bb6e30e4f5f0ecb5",
       "patchBytes": 10123,
@@ -453,6 +2085,151 @@
       "notes": []
     },
     {
+      "path": "Backends/Qemu/patches/dxmt-pass2-qos-cache-encoding.patch",
+      "patchSHA256": "1aede4677cfb82816da933338dabfb0af7234f78e71bb224f8a58db6c20b5457",
+      "patchBytes": 20197,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_command_queue.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_command_queue.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_state.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_state.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_context_impl.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Explicit LGPL-2.1-or-later notice in the modified source",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_context_impl.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/d3d11/d3d11_pipeline_cache.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/d3d11/d3d11_pipeline_cache.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/unix/cache.c",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/unix/cache.c"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/unix/winemetal_unix.c",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/unix/winemetal_unix.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-pass3-qos-imp-dispatch.patch",
+      "patchSHA256": "baa57e58a78aea7c0160b959edcf53a0c65503631c63d73c4a3eac6dd08cf0c8",
+      "patchBytes": 19315,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/unix/winemetal_unix.c",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/unix/winemetal_unix.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/dxmt-pass4-stability-perf.patch",
+      "patchSHA256": "881219cb357727135e3c089f6fbe1ceb3b1949be60b8dd2ebde1609913be5518",
+      "patchBytes": 22643,
+      "license": "LGPL-2.1-or-later",
+      "upstreams": [
+        {
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "default": "LGPL-2.1-or-later",
+          "family": "dxmt"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_command_queue.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_command_queue.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_deptrack.cpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_deptrack.cpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/dxmt/dxmt_deptrack.hpp",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/dxmt/dxmt_deptrack.hpp"
+        },
+        {
+          "upstreamFamily": "dxmt",
+          "target": "src/winemetal/unix/winemetal_unix.c",
+          "newFile": false,
+          "license": "LGPL-2.1-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "dxmt:src/winemetal/unix/winemetal_unix.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
       "path": "Backends/Qemu/patches/dxmt-pipeline-task-autorelease-pool.patch",
       "patchSHA256": "561bd48fa65caf96297b8f48dbde475d68b8d2cc3aa20b8783298a1abc1dd663",
       "patchBytes": 608,
@@ -473,6 +2250,33 @@
           "license": "LGPL-2.1-or-later",
           "licenseBasis": "Upstream project license",
           "sourceNoticeKey": "dxmt:src/d3d11/d3d11_pipeline_cache.cpp"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/epoxy-macos-relocatable-angle.patch",
+      "patchSHA256": "e7abd1f2eadee527cfefda03c1b38c36e01a14a9da03ca872e1a67e4f7143ffb",
+      "patchBytes": 652,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "bf98587477fe68d07b93319ece7b40e2eabe",
+          "url": "https://github.com/utmapp/libepoxy/tree/bf98587477fe68d07b93319ece7b40e2eabe",
+          "default": "MIT",
+          "family": "epoxy"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "epoxy",
+          "target": "src/dispatch_common.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "epoxy:src/dispatch_common.c"
         }
       ],
       "sourceOnly": true,
@@ -567,6 +2371,154 @@
           "license": "GPL-2.0-or-later",
           "licenseBasis": "Explicit SPDX notice in added source",
           "sourceNoticeKey": "qemu:hw/display/mvo-gpu-timing.h"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/kosmickrisp-venus-memory-types.patch",
+      "patchSHA256": "2a083252a2f8b3a787bdabc295eabad8e8c3c40e8d52b34734d7c730581a3e76",
+      "patchBytes": 5308,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "26.3.1",
+          "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+          "default": "MIT",
+          "family": "mesa"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "mesa",
+          "target": "src/kosmickrisp/vulkan/kk_physical_device.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "mesa:src/kosmickrisp/vulkan/kk_physical_device.h"
+        },
+        {
+          "upstreamFamily": "mesa",
+          "target": "src/kosmickrisp/vulkan/kk_physical_device.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "mesa:src/kosmickrisp/vulkan/kk_physical_device.c"
+        },
+        {
+          "upstreamFamily": "mesa",
+          "target": "src/kosmickrisp/vulkan/kk_device_memory.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "mesa:src/kosmickrisp/vulkan/kk_device_memory.c"
+        },
+        {
+          "upstreamFamily": "mesa",
+          "target": "src/kosmickrisp/vulkan/kk_image.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "mesa:src/kosmickrisp/vulkan/kk_image.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/mesa-venus-nonblocking-acquire.patch",
+      "patchSHA256": "da1b1891aaa4f099d8737acd51d80301037bd95315e22d21d6a2d72c4a49f688",
+      "patchBytes": 1665,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "26.3.1",
+          "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+          "default": "MIT",
+          "family": "mesa"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "mesa",
+          "target": "src/util/simple_mtx.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source permission notice",
+          "sourceNoticeKey": "mesa:src/util/simple_mtx.h"
+        },
+        {
+          "upstreamFamily": "mesa",
+          "target": "src/virtio/vulkan/vn_wsi.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "mesa:src/virtio/vulkan/vn_wsi.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/mesa-windows-venus-fence-timer.patch",
+      "patchSHA256": "4f6a4e87c86f4e5934d9c33654842703ddaee6f1adf987d281cd907451b7f0cc",
+      "patchBytes": 2684,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "26.3.1",
+          "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+          "default": "MIT",
+          "family": "mesa"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "mesa",
+          "target": "src/virtio/vulkan/vn_common.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "mesa:src/virtio/vulkan/vn_common.c"
+        },
+        {
+          "upstreamFamily": "mesa",
+          "target": "src/virtio/vulkan/vn_common.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "mesa:src/virtio/vulkan/vn_common.h"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/mesa-windows-wsi-direct-dib.patch",
+      "patchSHA256": "e7f5ccd90713555fa0e80f620f29acaa01b194896511b98b2665c1dd88beb0ff",
+      "patchBytes": 1536,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "26.3.1",
+          "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+          "default": "MIT",
+          "family": "mesa"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "mesa",
+          "target": "src/vulkan/wsi/wsi_common_win32.cpp",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source permission notice",
+          "sourceNoticeKey": "mesa:src/vulkan/wsi/wsi_common_win32.cpp"
         }
       ],
       "sourceOnly": true,
@@ -695,6 +2647,119 @@
       "notes": []
     },
     {
+      "path": "Backends/Qemu/patches/metal-rgb10-sdr-scanout.patch",
+      "patchSHA256": "3c1a180bef948a00d70165cd9b54bca1e7a3fcf44f07c4d3473def5b1c553831",
+      "patchBytes": 6611,
+      "license": "GPL-2.0-or-later",
+      "upstreams": [
+        {
+          "version": "11.1.0",
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "default": "GPL-2.0-or-later",
+          "family": "qemu"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/egl-headless.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "QEMU LICENSE point 2: files without a file-specific notice are GPL-2.0-or-later",
+          "sourceNoticeKey": "qemu:ui/egl-headless.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-metal-readback.m",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-metal-readback.m"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-metal-swizzle.h",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-metal-swizzle.h"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/metal-scanout-prefetch.patch",
+      "patchSHA256": "81a02237c510a217ac8907a2ed9543a5e3498946577c1bd4fd7f4bf801242629",
+      "patchBytes": 10618,
+      "license": "GPL-2.0-or-later",
+      "upstreams": [
+        {
+          "version": "11.1.0",
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "default": "GPL-2.0-or-later",
+          "family": "qemu"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-metal-readback.h",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-metal-readback.h"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-metal-readback.m",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-metal-readback.m"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-shared-frame.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-shared-frame.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/metal-shared-memory-scanout-copy.patch",
+      "patchSHA256": "cd89f7ab9087827971429815dbd422556fe75291b5b64f7eea211d28b3bcc460",
+      "patchBytes": 2619,
+      "license": "GPL-2.0-or-later",
+      "upstreams": [
+        {
+          "version": "11.1.0",
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "default": "GPL-2.0-or-later",
+          "family": "qemu"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-metal-readback.m",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-metal-readback.m"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
       "path": "Backends/Qemu/patches/metal-shared-scanout.patch",
       "patchSHA256": "ac9a93909a69b9abc48bb11181646dfd6aa672d4b8f2d19206dbfb19709cef5f",
       "patchBytes": 16896,
@@ -755,6 +2820,196 @@
           "license": "MIT",
           "licenseBasis": "Complete permission/copyright notice in retained source header",
           "sourceNoticeKey": "qemu:ui/vnc.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/neptune-batched-ring-and-dispatch.patch",
+      "patchSHA256": "8db1f3aaac38b62f3b5ba0d5df48d2c57f561ba0856df9bfe6d57fb7aaf5ef82",
+      "patchBytes": 40597,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226",
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "default": "MIT",
+          "family": "renderer"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_context.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_context.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_context.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_context.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_cs.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_cs.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_dispatch.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_dispatch.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_event.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_event.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_event.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_event.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_feedback.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_feedback.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_feedback.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_feedback.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_resource.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_resource.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_ring.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_ring.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_ring.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_ring.h"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/neptune-d3d12-native-abi.patch",
+      "patchSHA256": "216c63bf3d0b67cac54a32ffaeebf0fae46e33eb31a8535f208465a9582f0ca9",
+      "patchBytes": 9915,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226",
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "default": "MIT",
+          "family": "renderer"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/meson.build",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source permission notice",
+          "sourceNoticeKey": "renderer:src/meson.build"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_context.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_context.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_library.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_library.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_library.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_library.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_overrides.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_overrides.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_overrides_d3d12_device.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_overrides_d3d12_device.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_overrides_d3d12_fence.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_overrides_d3d12_fence.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_overrides_d3d12_abi.c",
+          "newFile": true,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_overrides_d3d12_abi.c"
         }
       ],
       "sourceOnly": true,
@@ -1017,6 +3272,309 @@
       ]
     },
     {
+      "path": "Backends/Qemu/patches/neptune-pass2-shared-attach-cond.patch",
+      "patchSHA256": "a401b3580d6d6d13b74ef1d62e1ad4f467fc76f536c01e389166c0b33ecce1fb",
+      "patchBytes": 5696,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226",
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "default": "MIT",
+          "family": "renderer"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_context.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_context.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_context.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_context.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_shared.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_shared.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/neptune-pass3-lookup-decode-qos-ipc.patch",
+      "patchSHA256": "a8c3245f4792a49468a017ddbc5be74943b683638e45d5d563a7e2748b7ce273",
+      "patchBytes": 19548,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226",
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "default": "MIT",
+          "family": "renderer"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "renderer",
+          "target": "meson.build",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source permission notice",
+          "sourceNoticeKey": "renderer:meson.build"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_cs.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_cs.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_cs.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_cs.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_context.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_context.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_ring.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_ring.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "server/render_context.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:server/render_context.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "server/render_socket.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:server/render_socket.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/proxy/proxy_socket.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/proxy/proxy_socket.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/neptune-pass4-stability-perf.patch",
+      "patchSHA256": "2b03620fd47417a5df65972513c986c97c30d07d08056e1394895ea6e4d51bda",
+      "patchBytes": 14768,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226",
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "default": "MIT",
+          "family": "renderer"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "renderer",
+          "target": "server/render_context.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:server/render_context.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "server/render_socket.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:server/render_socket.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_context.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_context.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_context.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_context.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_cs.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_cs.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_event.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_event.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_event.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_event.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_ring.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_ring.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_shared.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_shared.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/neptune-rgb10-sdr-format.patch",
+      "patchSHA256": "541d9edec518a21ce38c6897e949c7bca646134058e2cd86ce4289f48e1a34f0",
+      "patchBytes": 791,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226",
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "default": "MIT",
+          "family": "renderer"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_shared.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_shared.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/neptune-ring-command-dispatch.patch",
+      "patchSHA256": "6580828621a62796e92cbdfb8e4c6e11d03d6f2264cf3c420a7f9d3cf03c565d",
+      "patchBytes": 10963,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226",
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "default": "MIT",
+          "family": "renderer"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_context.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_context.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_feedback.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_feedback.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_feedback.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_feedback.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_ring.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_ring.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/neptune/npt_ring.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/neptune/npt_ring.h"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
       "path": "Backends/Qemu/patches/qemu-coreaudio-actual-capacity.patch",
       "patchSHA256": "23041280eb49d5419c4ba18931dc8eed2cd9591e2f522fb88a59b5f1b62b9e86",
       "patchBytes": 760,
@@ -1206,6 +3764,344 @@
       "notes": []
     },
     {
+      "path": "Backends/Qemu/patches/qemu-hvf-nested-el2-id.patch",
+      "patchSHA256": "4722b056a3764f0b0273ebfffa7e468894cf1444f737b03df2dc55ce4f7c8e53",
+      "patchBytes": 402,
+      "license": "GPL-2.0-or-later",
+      "upstreams": [
+        {
+          "version": "11.1.0",
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "default": "GPL-2.0-or-later",
+          "family": "qemu"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "qemu",
+          "target": "target/arm/hvf/hvf.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "QEMU LICENSE point 2: files without a file-specific notice are GPL-2.0-or-later",
+          "sourceNoticeKey": "qemu:target/arm/hvf/hvf.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/qemu-metal-final-scanout.patch",
+      "patchSHA256": "f8ac77c77978f397b03b1daf3a48d121cc0733a036f225282b86918fca6592f4",
+      "patchBytes": 1729,
+      "license": "GPL-2.0-or-later",
+      "upstreams": [
+        {
+          "version": "11.1.0",
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "default": "GPL-2.0-or-later",
+          "family": "qemu"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-shared-frame.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-shared-frame.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/qemu-parallel-scanout-hid-hvf.patch",
+      "patchSHA256": "7d2e6ea04a87ccb4a55cfdb7bc986c39390cd37b0f53b9fb3e08b2cd86121a65",
+      "patchBytes": 6182,
+      "license": "GPL-2.0-or-later AND MIT",
+      "upstreams": [
+        {
+          "version": "11.1.0",
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "default": "GPL-2.0-or-later",
+          "family": "qemu"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-metal-readback.m",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-metal-readback.m"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-shared-frame.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-shared-frame.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "hw/usb/dev-hid.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source permission notice",
+          "sourceNoticeKey": "qemu:hw/usb/dev-hid.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "accel/hvf/hvf-accel-ops.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "qemu:accel/hvf/hvf-accel-ops.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/qemu-pass2-egl-fence-scanout.patch",
+      "patchSHA256": "b69ab8e57ebba0798ee211df011e6562a69b47c90aad4d7d8cf266cd05b0c788",
+      "patchBytes": 9308,
+      "license": "GPL-2.0-or-later",
+      "upstreams": [
+        {
+          "version": "11.1.0",
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "default": "GPL-2.0-or-later",
+          "family": "qemu"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/egl-context.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "qemu:ui/egl-context.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/egl-headless.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "QEMU LICENSE point 2: files without a file-specific notice are GPL-2.0-or-later",
+          "sourceNoticeKey": "qemu:ui/egl-headless.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-metal-readback.m",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-metal-readback.m"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-shared-frame.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-shared-frame.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "hw/display/virtio-gpu-virgl.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "QEMU LICENSE point 2: files without a file-specific notice are GPL-2.0-or-later",
+          "sourceNoticeKey": "qemu:hw/display/virtio-gpu-virgl.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/qemu-pass3-virtio-gpu-hvf-scanout.patch",
+      "patchSHA256": "f7fa597821940c2548a2960a61fb9184e0850c3bd13de4285b0aaaf6b7bbf879",
+      "patchBytes": 24847,
+      "license": "GPL-2.0-only AND GPL-2.0-or-later",
+      "upstreams": [
+        {
+          "version": "11.1.0",
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "default": "GPL-2.0-or-later",
+          "family": "qemu"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "qemu",
+          "target": "include/hw/virtio/virtio-gpu.h",
+          "newFile": false,
+          "license": "GPL-2.0-only",
+          "licenseBasis": "Explicit GPLv2 header; accel/hvf additionally permits later versions for post-2012 contributions",
+          "sourceNoticeKey": "qemu:include/hw/virtio/virtio-gpu.h"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "hw/display/virtio-gpu.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "QEMU LICENSE point 2: files without a file-specific notice are GPL-2.0-or-later",
+          "sourceNoticeKey": "qemu:hw/display/virtio-gpu.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "hw/display/virtio-gpu-virgl.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "QEMU LICENSE point 2: files without a file-specific notice are GPL-2.0-or-later",
+          "sourceNoticeKey": "qemu:hw/display/virtio-gpu-virgl.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "hw/display/virtio-gpu-rutabaga.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "qemu:hw/display/virtio-gpu-rutabaga.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "target/arm/hvf/hvf.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "QEMU LICENSE point 2: files without a file-specific notice are GPL-2.0-or-later",
+          "sourceNoticeKey": "qemu:target/arm/hvf/hvf.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/egl-context.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Upstream project license",
+          "sourceNoticeKey": "qemu:ui/egl-context.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-shared-frame.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-shared-frame.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "ui/mvo-metal-readback.m",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Explicit SPDX notice in added source",
+          "sourceNoticeKey": "qemu:ui/mvo-metal-readback.m"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/qemu-pass4-secureboot-stability-perf.patch",
+      "patchSHA256": "cab0db4d33f3064d7b9f142e5d9ec05877fadcb1191db1274c75c9e34e668504",
+      "patchBytes": 30573,
+      "license": "GPL-2.0-or-later AND MIT",
+      "upstreams": [
+        {
+          "version": "11.1.0",
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "default": "GPL-2.0-or-later",
+          "family": "qemu"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "qemu",
+          "target": "audio/coreaudio.m",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Complete permission/copyright notice in retained source header",
+          "sourceNoticeKey": "qemu:audio/coreaudio.m"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "hw/display/virtio-gpu-virgl.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "QEMU LICENSE point 2: files without a file-specific notice are GPL-2.0-or-later",
+          "sourceNoticeKey": "qemu:hw/display/virtio-gpu-virgl.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "hw/uefi/var-service-auth.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "qemu:hw/uefi/var-service-auth.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "hw/uefi/var-service-json.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "qemu:hw/uefi/var-service-json.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "hw/uefi/var-service-pkcs7.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "qemu:hw/uefi/var-service-pkcs7.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "hw/uefi/var-service-siglist.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "qemu:hw/uefi/var-service-siglist.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "hw/uefi/var-service-vars.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "QEMU LICENSE point 2: files without a file-specific notice are GPL-2.0-or-later",
+          "sourceNoticeKey": "qemu:hw/uefi/var-service-vars.c"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "include/hw/uefi/var-service.h",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "qemu:include/hw/uefi/var-service.h"
+        },
+        {
+          "upstreamFamily": "qemu",
+          "target": "target/arm/hvf/hvf.c",
+          "newFile": false,
+          "license": "GPL-2.0-or-later",
+          "licenseBasis": "QEMU LICENSE point 2: files without a file-specific notice are GPL-2.0-or-later",
+          "sourceNoticeKey": "qemu:target/arm/hvf/hvf.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
       "path": "Backends/Qemu/patches/renderer-shm-scanout-cache.patch",
       "patchSHA256": "3fe01ac3feae100ea7070356d838d58b460540ca474d38cd5de2cb0da82e7327",
       "patchBytes": 30955,
@@ -1360,6 +4256,111 @@
           "license": "GPL-2.0-or-later",
           "licenseBasis": "Explicit SPDX notice in added source",
           "sourceNoticeKey": "qemu:ui/mvo-shared-frame.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/venus-batched-ring-and-lockless-wait.patch",
+      "patchSHA256": "eed7bbaf4696e2e5487ef166ca0a9ca8cfa9ac9d665bec767c4b0d5052e8477c",
+      "patchBytes": 6594,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226",
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "default": "MIT",
+          "family": "renderer"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/venus/vkr_ring.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/venus/vkr_ring.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/venus/vkr_ring.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/venus/vkr_ring.c"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/venus/vkr_context.h",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/venus/vkr_context.h"
+        },
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/venus/vkr_context.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/venus/vkr_context.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/venus-macos-bundled-loader.patch",
+      "patchSHA256": "542753faf305e304e7d846bcf11114d393c3daf5e26be6946f2cc1474ebc2aff",
+      "patchBytes": 697,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226",
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "default": "MIT",
+          "family": "renderer"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/venus/vkr_library.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/venus/vkr_library.c"
+        }
+      ],
+      "sourceOnly": true,
+      "licenseClearance": false,
+      "notes": []
+    },
+    {
+      "path": "Backends/Qemu/patches/virglrenderer-pass2-sync-thread-qos.patch",
+      "patchSHA256": "9daf5ed4cd6abb48158de21a36744089eed405987a1e7dfaeb1ef387ee14c960",
+      "patchBytes": 554,
+      "license": "MIT",
+      "upstreams": [
+        {
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226",
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "default": "MIT",
+          "family": "renderer"
+        }
+      ],
+      "files": [
+        {
+          "upstreamFamily": "renderer",
+          "target": "src/proxy/proxy_context.c",
+          "newFile": false,
+          "license": "MIT",
+          "licenseBasis": "Source SPDX identifier",
+          "sourceNoticeKey": "renderer:src/proxy/proxy_context.c"
         }
       ],
       "sourceOnly": true,

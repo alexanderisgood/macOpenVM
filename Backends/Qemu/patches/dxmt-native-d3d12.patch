@@ -1,0 +1,667 @@
+--- a/include/native/directx/d3d12.h
++++ b/include/native/directx/d3d12.h
+@@ -5448,10 +5448,11 @@
+         UINT region_count,
+         const D3D12_TILED_RESOURCE_COORDINATE *region_start_coordinates,
+         const D3D12_TILE_REGION_SIZE *region_sizes,
++        ID3D12Heap *heap,
+         UINT range_count,
+         const D3D12_TILE_RANGE_FLAGS *range_flags,
+-        UINT *heap_range_offsets,
+-        UINT *range_tile_counts,
++        const UINT *heap_range_offsets,
++        const UINT *range_tile_counts,
+         D3D12_TILE_MAPPING_FLAGS flags) = 0;
+ 
+     virtual void STDMETHODCALLTYPE CopyTileMappings(
+@@ -5563,10 +5564,11 @@
+         UINT region_count,
+         const D3D12_TILED_RESOURCE_COORDINATE *region_start_coordinates,
+         const D3D12_TILE_REGION_SIZE *region_sizes,
++        ID3D12Heap *heap,
+         UINT range_count,
+         const D3D12_TILE_RANGE_FLAGS *range_flags,
+-        UINT *heap_range_offsets,
+-        UINT *range_tile_counts,
++        const UINT *heap_range_offsets,
++        const UINT *range_tile_counts,
+         D3D12_TILE_MAPPING_FLAGS flags);
+ 
+     void (STDMETHODCALLTYPE *CopyTileMappings)(
+@@ -5642,7 +5644,7 @@
+ /*** ID3D12DeviceChild methods ***/
+ #define ID3D12CommandQueue_GetDevice(This,riid,device) (This)->lpVtbl->GetDevice(This,riid,device)
+ /*** ID3D12CommandQueue methods ***/
+-#define ID3D12CommandQueue_UpdateTileMappings(This,resource,region_count,region_start_coordinates,region_sizes,range_count,range_flags,heap_range_offsets,range_tile_counts,flags) (This)->lpVtbl->UpdateTileMappings(This,resource,region_count,region_start_coordinates,region_sizes,range_count,range_flags,heap_range_offsets,range_tile_counts,flags)
++#define ID3D12CommandQueue_UpdateTileMappings(This,resource,region_count,region_start_coordinates,region_sizes,heap,range_count,range_flags,heap_range_offsets,range_tile_counts,flags) (This)->lpVtbl->UpdateTileMappings(This,resource,region_count,region_start_coordinates,region_sizes,heap,range_count,range_flags,heap_range_offsets,range_tile_counts,flags)
+ #define ID3D12CommandQueue_CopyTileMappings(This,dst_resource,dst_region_start_coordinate,src_resource,src_region_start_coordinate,region_size,flags) (This)->lpVtbl->CopyTileMappings(This,dst_resource,dst_region_start_coordinate,src_resource,src_region_start_coordinate,region_size,flags)
+ #define ID3D12CommandQueue_ExecuteCommandLists(This,command_list_count,command_lists) (This)->lpVtbl->ExecuteCommandLists(This,command_list_count,command_lists)
+ #define ID3D12CommandQueue_SetMarker(This,metadata,data,size) (This)->lpVtbl->SetMarker(This,metadata,data,size)
+@@ -5682,8 +5684,8 @@
+     return This->lpVtbl->GetDevice(This,riid,device);
+ }
+ /*** ID3D12CommandQueue methods ***/
+-static FORCEINLINE void ID3D12CommandQueue_UpdateTileMappings(ID3D12CommandQueue* This,ID3D12Resource *resource,UINT region_count,const D3D12_TILED_RESOURCE_COORDINATE *region_start_coordinates,const D3D12_TILE_REGION_SIZE *region_sizes,UINT range_count,const D3D12_TILE_RANGE_FLAGS *range_flags,UINT *heap_range_offsets,UINT *range_tile_counts,D3D12_TILE_MAPPING_FLAGS flags) {
+-    This->lpVtbl->UpdateTileMappings(This,resource,region_count,region_start_coordinates,region_sizes,range_count,range_flags,heap_range_offsets,range_tile_counts,flags);
++static FORCEINLINE void ID3D12CommandQueue_UpdateTileMappings(ID3D12CommandQueue* This,ID3D12Resource *resource,UINT region_count,const D3D12_TILED_RESOURCE_COORDINATE *region_start_coordinates,const D3D12_TILE_REGION_SIZE *region_sizes,ID3D12Heap *heap,UINT range_count,const D3D12_TILE_RANGE_FLAGS *range_flags,const UINT *heap_range_offsets,const UINT *range_tile_counts,D3D12_TILE_MAPPING_FLAGS flags) {
++    This->lpVtbl->UpdateTileMappings(This,resource,region_count,region_start_coordinates,region_sizes,heap,range_count,range_flags,heap_range_offsets,range_tile_counts,flags);
+ }
+ static FORCEINLINE void ID3D12CommandQueue_CopyTileMappings(ID3D12CommandQueue* This,ID3D12Resource *dst_resource,const D3D12_TILED_RESOURCE_COORDINATE *dst_region_start_coordinate,ID3D12Resource *src_resource,const D3D12_TILED_RESOURCE_COORDINATE *src_region_start_coordinate,const D3D12_TILE_REGION_SIZE *region_size,D3D12_TILE_MAPPING_FLAGS flags) {
+     This->lpVtbl->CopyTileMappings(This,dst_resource,dst_region_start_coordinate,src_resource,src_region_start_coordinate,region_size,flags);
+--- a/src/d3d12/d3d12.cpp
++++ b/src/d3d12/d3d12.cpp
+@@ -30,14 +30,19 @@
+ 
+ extern "C" HRESULT WINAPI
+ D3D12CreateDevice(IUnknown *pAdapter, D3D_FEATURE_LEVEL MinimumFeatureLevel, REFIID riid, void **ppDevice) {
++  if (ppDevice)
++    *ppDevice = nullptr;
++  if (MinimumFeatureLevel < D3D_FEATURE_LEVEL_11_0)
++    return E_INVALIDARG;
++  if (MinimumFeatureLevel > kD3D12FeatureLevel)
++    return DXGI_ERROR_UNSUPPORTED;
++  if (!supportsD3D12DeviceInterface(riid))
++    return E_NOINTERFACE;
+ 
+   Com<IDXGIAdapter> dxgi_adapter = nullptr;
+   Com<IDXGIFactory> dxgi_factory = nullptr;
+   Com<IMTLDXGIAdapter> dxgi_adapter_mtl = nullptr;
+ 
+-  if (MinimumFeatureLevel < D3D_FEATURE_LEVEL_11_0)
+-    return E_INVALIDARG;
+-
+   HRESULT hr;
+ 
+   if (!pAdapter) {
+@@ -54,6 +59,8 @@
+     }
+   } else {
+     dxgi_adapter = com_cast<IDXGIAdapter>(pAdapter);
++    if (!dxgi_adapter)
++      return E_INVALIDARG;
+   }
+ 
+   if (FAILED(hr = dxgi_adapter->QueryInterface(IID_PPV_ARGS(&dxgi_adapter_mtl)))) {
+@@ -72,6 +79,7 @@
+   return E_NOINTERFACE;
+ }
+ 
++#ifndef DXMT_NATIVE
+ BOOL WINAPI
+ DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
+   if (reason != DLL_PROCESS_ATTACH)
+@@ -81,4 +89,6 @@
+   return TRUE;
+ }
+ 
+-} // namespace dxmt
+\ No newline at end of file
++#endif
++
++} // namespace dxmt
+--- a/src/d3d12/d3d12_buffer.cpp
++++ b/src/d3d12/d3d12_buffer.cpp
+@@ -35,7 +35,7 @@
+       const D3D12_HEAP_PROPERTIES *pHeapProps, D3D12_HEAP_FLAGS HeapFlags, const D3D12_RESOURCE_DESC *pDesc,
+       const D3D12_CLEAR_VALUE *OptimizedClearValue, MTLD3D12Heap *pHeap
+   ) {
+-    if (OptimizedClearValue)
++    if (!pHeapProps || !pDesc || !pDesc->Width || OptimizedClearValue)
+       return E_INVALIDARG;
+ 
+     // TODO: validate and normalize
+@@ -46,14 +46,18 @@
+     buffer = new Buffer(desc_.Width, device_->GetMTLDevice());
+ 
+     Flags<BufferAllocationFlag> flags;
+-    buffer->rename(buffer->allocate(flags));
++    auto allocation = buffer->allocate(flags);
++    if (!allocation || !allocation->buffer())
++      return E_OUTOFMEMORY;
++    buffer->rename(std::move(allocation));
+     device_->RegisterResidencyAndVA(buffer->current());
+ 
+     return S_OK;
+   };
+ 
+   ~MTLD3D12Buffer() {
+-    device_->UnregisterResidencyAndVA(buffer->current());
++    if (buffer && buffer->current())
++      device_->UnregisterResidencyAndVA(buffer->current());
+   }
+ 
+   HRESULT
+@@ -79,12 +83,15 @@
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   Map(UINT Subresource, const D3D12_RANGE *pReadRange, void **ppData) {
++    if (ppData)
++      *ppData = nullptr;
+     if (Subresource)
+       return E_INVALIDARG;
+     if (heap_props_.Type == D3D12_HEAP_TYPE_DEFAULT)
+       return E_INVALIDARG;
+-    if (pReadRange && pReadRange->Begin != 0)
+-      IMPLEMENT_ME
++    if (pReadRange && (pReadRange->Begin > pReadRange->End || pReadRange->End > desc_.Width))
++      return E_INVALIDARG;
++    // The range describes CPU access. The mapped pointer addresses the buffer base.
+     if (ppData)
+       *ppData = buffer->current()->mappedMemory(0);
+     return S_OK;
+@@ -94,11 +101,18 @@
+     // no-op
+   };
+ 
++#ifdef DXMT_NATIVE
++  D3D12_RESOURCE_DESC STDMETHODCALLTYPE
++  GetDesc() override {
++    return desc_;
++  }
++#else
+   virtual D3D12_RESOURCE_DESC *STDMETHODCALLTYPE
+   GetDesc(D3D12_RESOURCE_DESC *__ret) {
+     *__ret = desc_;
+     return __ret;
+   };
++#endif
+ 
+   virtual D3D12_GPU_VIRTUAL_ADDRESS STDMETHODCALLTYPE
+   GetGPUVirtualAddress() {
+@@ -194,4 +208,4 @@
+   return buffer->QueryInterface(riid, ppResource);
+ }
+ 
+-} // namespace dxmt
+\ No newline at end of file
++} // namespace dxmt
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -936,11 +936,12 @@
+     IMPLEMENT_ME
+   };
+ 
+-  void STDMETHODCALLTYPE SetMarker(UINT Metadata, const void *data, UINT size) { IMPLEMENT_ME };
++  // Match the queue's handling of advisory PIX markers when tracing is inactive.
++  void STDMETHODCALLTYPE SetMarker(UINT, const void *, UINT) {};
+ 
+-  void STDMETHODCALLTYPE BeginEvent(UINT Metadata, const void *data, UINT size) { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE BeginEvent(UINT, const void *, UINT) {};
+ 
+-  void STDMETHODCALLTYPE EndEvent() { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE EndEvent() {};
+ 
+   void STDMETHODCALLTYPE ExecuteIndirect(
+       ID3D12CommandSignature *pCommandSignature, UINT MaxCommandCount, ID3D12Resource *pArgBuffer,
+@@ -965,4 +966,4 @@
+   return cmd_list->QueryInterface(riid, ppCommandList);
+ }
+ 
+-}; // namespace dxmt
+\ No newline at end of file
++}; // namespace dxmt
+--- a/src/d3d12/d3d12_command_queue.cpp
++++ b/src/d3d12/d3d12_command_queue.cpp
+@@ -256,21 +256,40 @@
+     return E_NOTIMPL;
+   };
+ 
++#ifdef DXMT_NATIVE
++  D3D12_COMMAND_QUEUE_DESC STDMETHODCALLTYPE
++  GetDesc() override {
++    return desc_;
++  }
++#else
+   D3D12_COMMAND_QUEUE_DESC *STDMETHODCALLTYPE
+   GetDesc(D3D12_COMMAND_QUEUE_DESC *__ret) {
+     *__ret = desc_;
+     return __ret;
+   };
++#endif
+ 
+   HRESULT STDMETHODCALLTYPE
+   CreateSwapChain(
+       IDXGIFactory1 *pFactory, HWND hWnd, const DXGI_SWAP_CHAIN_DESC1 *pDesc,
+       const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *pFullscreenDesc, IDXGISwapChain1 **ppSwapChain
+   ) {
++#ifdef DXMT_NATIVE
++    if (ppSwapChain)
++      *ppSwapChain = nullptr;
++    return DXGI_ERROR_UNSUPPORTED;
++#else
+     return dxmt::CreateSwapChain(pFactory, device_, this, hWnd, pDesc, pFullscreenDesc, ppSwapChain);
++#endif
+   }
+ 
++#ifdef DXMT_NATIVE
+   HRESULT
++  Present(Presenter *, ID3D12Resource *, HANDLE) override {
++    return DXGI_ERROR_UNSUPPORTED;
++  }
++#else
++  HRESULT
+   Present(Presenter *presenter, ID3D12Resource *backbuffer, HANDLE hLantecyWaitable) {
+     auto pool = WMT::MakeAutoreleasePool();
+     auto cmdbuf = queue_.commandBuffer();
+@@ -296,6 +315,7 @@
+ 
+     return S_OK;
+   }
++#endif
+ };
+ 
+ HRESULT
+--- a/src/d3d12/d3d12_descriptor_heap.cpp
++++ b/src/d3d12/d3d12_descriptor_heap.cpp
+@@ -122,23 +122,44 @@
+     return E_NOINTERFACE;
+   }
+ 
++#ifdef DXMT_NATIVE
++  D3D12_DESCRIPTOR_HEAP_DESC STDMETHODCALLTYPE
++  GetDesc() override {
++    return desc_;
++  }
++#else
+   virtual D3D12_DESCRIPTOR_HEAP_DESC *STDMETHODCALLTYPE
+   GetDesc(D3D12_DESCRIPTOR_HEAP_DESC *__ret) {
+     *__ret = desc_;
+     return __ret;
+   }
++#endif
+ 
++#ifdef DXMT_NATIVE
++  D3D12_CPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE
++  GetCPUDescriptorHandleForHeapStart() override {
++    return GetShaderVisibleDescriptor(this, 0);
++  }
++#else
+   virtual D3D12_CPU_DESCRIPTOR_HANDLE *STDMETHODCALLTYPE
+   GetCPUDescriptorHandleForHeapStart(D3D12_CPU_DESCRIPTOR_HANDLE *__ret) {
+     *__ret = GetShaderVisibleDescriptor(this, 0);
+     return __ret;
+   }
++#endif
+ 
++#ifdef DXMT_NATIVE
++  D3D12_GPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE
++  GetGPUDescriptorHandleForHeapStart() override {
++    return {argument_buffer_gpu_address_};
++  }
++#else
+   virtual D3D12_GPU_DESCRIPTOR_HANDLE *STDMETHODCALLTYPE
+   GetGPUDescriptorHandleForHeapStart(D3D12_GPU_DESCRIPTOR_HANDLE *__ret) {
+     __ret->ptr = argument_buffer_gpu_address_;
+     return __ret;
+   }
++#endif
+ 
+   virtual HRESULT
+   AddShaderResourceView(UINT Index, Texture *Texture, TextureViewKey View, FLOAT ResourceMinLODClamp) {
+@@ -224,23 +245,44 @@
+     return E_NOINTERFACE;
+   }
+ 
++#ifdef DXMT_NATIVE
++  D3D12_DESCRIPTOR_HEAP_DESC STDMETHODCALLTYPE
++  GetDesc() override {
++    return desc_;
++  }
++#else
+   virtual D3D12_DESCRIPTOR_HEAP_DESC *STDMETHODCALLTYPE
+   GetDesc(D3D12_DESCRIPTOR_HEAP_DESC *__ret) {
+     *__ret = desc_;
+     return __ret;
+   }
++#endif
+ 
++#ifdef DXMT_NATIVE
++  D3D12_CPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE
++  GetCPUDescriptorHandleForHeapStart() override {
++    return GetRenderTargetDescriptor(this, 0);
++  }
++#else
+   virtual D3D12_CPU_DESCRIPTOR_HANDLE *STDMETHODCALLTYPE
+   GetCPUDescriptorHandleForHeapStart(D3D12_CPU_DESCRIPTOR_HANDLE *__ret) {
+     *__ret = GetRenderTargetDescriptor(this, 0);
+     return __ret;
+   }
++#endif
+ 
++#ifdef DXMT_NATIVE
++  D3D12_GPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE
++  GetGPUDescriptorHandleForHeapStart() override {
++    return {0};
++  }
++#else
+   virtual D3D12_GPU_DESCRIPTOR_HANDLE *STDMETHODCALLTYPE
+   GetGPUDescriptorHandleForHeapStart(D3D12_GPU_DESCRIPTOR_HANDLE *__ret) {
+     __ret->ptr = 0;
+     return __ret;
+   }
++#endif
+ 
+   virtual HRESULT
+   AddRenderTarget(UINT Index, MTL_RENDER_TARGET_DESC const *pDesc) {
+@@ -305,23 +347,44 @@
+     return E_NOINTERFACE;
+   }
+ 
++#ifdef DXMT_NATIVE
++  D3D12_DESCRIPTOR_HEAP_DESC STDMETHODCALLTYPE
++  GetDesc() override {
++    return desc_;
++  }
++#else
+   virtual D3D12_DESCRIPTOR_HEAP_DESC *STDMETHODCALLTYPE
+   GetDesc(D3D12_DESCRIPTOR_HEAP_DESC *__ret) {
+     *__ret = desc_;
+     return __ret;
+   }
++#endif
+ 
++#ifdef DXMT_NATIVE
++  D3D12_CPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE
++  GetCPUDescriptorHandleForHeapStart() override {
++    return {};
++  }
++#else
+   virtual D3D12_CPU_DESCRIPTOR_HANDLE *STDMETHODCALLTYPE
+   GetCPUDescriptorHandleForHeapStart(D3D12_CPU_DESCRIPTOR_HANDLE *__ret) {
+     *__ret = {};
+     return __ret;
+   }
++#endif
+ 
++#ifdef DXMT_NATIVE
++  D3D12_GPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE
++  GetGPUDescriptorHandleForHeapStart() override {
++    return {0};
++  }
++#else
+   virtual D3D12_GPU_DESCRIPTOR_HANDLE *STDMETHODCALLTYPE
+   GetGPUDescriptorHandleForHeapStart(D3D12_GPU_DESCRIPTOR_HANDLE *__ret) {
+     __ret->ptr = 0;
+     return __ret;
+   }
++#endif
+ };
+ 
+ HRESULT
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -59,7 +59,7 @@
+ 
+   D3D_FEATURE_LEVEL
+   GetFeatureLevel() {
+-    return D3D_FEATURE_LEVEL_11_0; // FIXME
++    return kD3D12FeatureLevel;
+   };
+ 
+   HRESULT
+@@ -80,8 +80,7 @@
+ 
+     *ppvObject = nullptr;
+ 
+-    if (riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Object) || riid == __uuidof(ID3D12Device) ||
+-        riid == __uuidof(ID3D12Device1)) {
++    if (supportsD3D12DeviceInterface(riid)) {
+       *ppvObject = ref(this);
+       return S_OK;
+     }
+@@ -128,8 +127,24 @@
+ 
+   HRESULT STDMETHODCALLTYPE
+   CheckFeatureSupport(D3D12_FEATURE Feature, void *pFeatureData, UINT DataSize) {
++    if (!pFeatureData)
++      return E_INVALIDARG;
+     auto metal = GetMTLDevice();
+     switch (Feature) {
++    case D3D12_FEATURE_FEATURE_LEVELS: {
++      if (DataSize != sizeof(D3D12_FEATURE_DATA_FEATURE_LEVELS))
++        return E_INVALIDARG;
++      auto *out = static_cast<D3D12_FEATURE_DATA_FEATURE_LEVELS *>(pFeatureData);
++      if (!out->NumFeatureLevels || !out->pFeatureLevelsRequested)
++        return E_INVALIDARG;
++      out->MaxSupportedFeatureLevel = static_cast<D3D_FEATURE_LEVEL>(0);
++      for (UINT i = 0; i < out->NumFeatureLevels; ++i) {
++        const auto level = out->pFeatureLevelsRequested[i];
++        if (level >= D3D_FEATURE_LEVEL_11_0 && level <= GetFeatureLevel() && level > out->MaxSupportedFeatureLevel)
++          out->MaxSupportedFeatureLevel = level;
++      }
++      return S_OK;
++    }
+     case D3D12_FEATURE_ARCHITECTURE: {
+       if (DataSize != sizeof(D3D12_FEATURE_DATA_ARCHITECTURE))
+         return E_INVALIDARG;
+@@ -305,6 +320,17 @@
+     IMPLEMENT_ME
+   };
+ 
++#ifdef DXMT_NATIVE
++  D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE
++  GetResourceAllocationInfo(UINT, UINT, const D3D12_RESOURCE_DESC *) override {
++    return {std::numeric_limits<UINT64>::max(), D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};
++  }
++
++  D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE
++  GetCustomHeapProperties(UINT, D3D12_HEAP_TYPE) override {
++    return {};
++  }
++#else
+   D3D12_RESOURCE_ALLOCATION_INFO *STDMETHODCALLTYPE GetResourceAllocationInfo(
+       D3D12_RESOURCE_ALLOCATION_INFO *__ret, UINT VisibleMask, UINT ResourceDestCount, const D3D12_RESOURCE_DESC *pDescs
+   ) {
+@@ -316,11 +342,17 @@
+     IMPLEMENT_ME
+   };
+ 
++#endif
++
+   HRESULT STDMETHODCALLTYPE
+   CreateCommittedResource(
+       const D3D12_HEAP_PROPERTIES *pHeapProps, D3D12_HEAP_FLAGS HeapFlags, const D3D12_RESOURCE_DESC *pDesc,
+       D3D12_RESOURCE_STATES InitialState, const D3D12_CLEAR_VALUE *OptimizedClearValue, REFIID riid, void **ppResource
+   ) {
++    if (ppResource)
++      *ppResource = nullptr;
++    if (!pHeapProps || !pDesc)
++      return E_INVALIDARG;
+     switch (pDesc->Dimension) {
+     case D3D12_RESOURCE_DIMENSION_TEXTURE1D:
+     case D3D12_RESOURCE_DIMENSION_TEXTURE2D:
+@@ -340,7 +372,13 @@
+ 
+   HRESULT STDMETHODCALLTYPE
+   CreateHeap(const D3D12_HEAP_DESC *pDesc, REFIID riid, void **ppHeap) {
++#ifdef DXMT_NATIVE
++    // Native placed allocations need a real heap and must honor the caller's offsets.
++    InitReturnPtr(ppHeap);
++    return E_NOTIMPL;
++#else
+     return dxmt::CreateHeap(this, pDesc, riid, ppHeap);
++#endif
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -348,6 +386,10 @@
+       ID3D12Heap *pHeap, UINT64 Offset, const D3D12_RESOURCE_DESC *pDesc, D3D12_RESOURCE_STATES InitialState,
+       const D3D12_CLEAR_VALUE *OptimizedClearValue, REFIID riid, void **ppResource
+   ) {
++#ifdef DXMT_NATIVE
++    InitReturnPtr(ppResource);
++    return E_NOTIMPL;
++#else
+     if (!pHeap)
+       return E_INVALIDARG;
+     auto d3d12heap = static_cast<MTLD3D12Heap *>(pHeap);
+@@ -362,6 +404,7 @@
+       break;
+     }
+     return E_INVALIDARG;
++#endif
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -530,11 +573,18 @@
+     IMPLEMENT_ME
+   };
+ 
++#ifdef DXMT_NATIVE
++  LUID STDMETHODCALLTYPE
++  GetAdapterLuid() override {
++    return std::bit_cast<LUID>(__builtin_bswap64(adapter_->GetMTLDevice().registryID()));
++  }
++#else
+   LUID *STDMETHODCALLTYPE
+   GetAdapterLuid(LUID *ret) {
+     *ret = std::bit_cast<LUID>(__builtin_bswap64(adapter_->GetMTLDevice().registryID()));
+     return ret;
+   }
++#endif
+ 
+   HRESULT STDMETHODCALLTYPE
+   CreatePipelineLibrary(const void *blob, SIZE_T blob_size, REFIID iid, void **lib) {
+@@ -618,4 +668,4 @@
+   return device->QueryInterface(riid, ppDevice);
+ };
+ 
+-} // namespace dxmt
+\ No newline at end of file
++} // namespace dxmt
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -29,6 +29,17 @@
+ #include "dxmt_texture.hpp"
+ #include "log/log.hpp"
+ 
++#ifdef DXMT_NATIVE
++// The native WIDL header predates the fence-flags interface.
++MIDL_INTERFACE("433685fe-e22b-4ca0-a8db-b5b4f4dd0e4a")
++ID3D12Fence1 : public ID3D12Fence {
++  virtual D3D12_FENCE_FLAGS STDMETHODCALLTYPE GetCreationFlags() = 0;
++};
++#ifdef __CRT_UUID_DECL
++__CRT_UUID_DECL(ID3D12Fence1, 0x433685fe, 0xe22b, 0x4ca0, 0xa8, 0xdb, 0xb5, 0xb4, 0xf4, 0xdd, 0x0e, 0x4a)
++#endif
++#endif
++
+ #define IMPLEMENT_ME                                                                                                   \
+   do {                                                                                                                 \
+     Logger::err(str::format(__FILE__, ":", __FUNCTION__, "(", __LINE__, ") is not implemented."));                     \
+@@ -38,6 +49,14 @@
+ 
+ namespace dxmt {
+ 
++inline constexpr auto kD3D12FeatureLevel = D3D_FEATURE_LEVEL_11_0;
++
++inline bool
++supportsD3D12DeviceInterface(REFIID riid) {
++  return riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Object) || riid == __uuidof(ID3D12Device) ||
++         riid == __uuidof(ID3D12Device1);
++}
++
+ class MTLD3D12GraphicsCommandList : public ID3D12GraphicsCommandList {
+ public:
+   EncoderData *entry;
+@@ -269,4 +288,4 @@
+ 
+ constexpr auto kDefaultShader4Component = 0b1'011'010'001'000;
+ 
+-} // namespace dxmt
+\ No newline at end of file
++} // namespace dxmt
+--- a/src/d3d12/d3d12_device_child.hpp
++++ b/src/d3d12/d3d12_device_child.hpp
+@@ -21,13 +21,9 @@
+ #include "com/com_object.hpp"
+ #include "com/com_private_data.hpp"
+ 
+-#if defined(__MINGW32__)
+-
+-const GUID kWKPDID_D3DDebugObjectNameW = {0x4cca5fd8, 0x921f, 0x42c8, 0x85, 0x66, 0x70, 0xca, 0xf2, 0xa9, 0xb7, 0x41};
+-
+-#endif
+-
+ namespace dxmt {
++
++inline constexpr GUID kWKPDID_D3DDebugObjectNameW = {0x4cca5fd8, 0x921f, 0x42c8, 0x85, 0x66, 0x70, 0xca, 0xf2, 0xa9, 0xb7, 0x41};
+ template <typename... Base> class MTLD3D12Object : public Base... {
+ public:
+   MTLD3D12Object() {}
+--- a/src/d3d12/d3d12_fence.cpp
++++ b/src/d3d12/d3d12_fence.cpp
+@@ -66,11 +66,13 @@
+ 
+   HRESULT STDMETHODCALLTYPE
+   SetEventOnCompletion(UINT64 Value, HANDLE Event) {
++#ifndef DXMT_NATIVE
+     if (GetCompletedValue() >= Value) {
+       if (Event)
+         SetEvent(Event);
+       return S_OK;
+     }
++#endif
+     if (!Event) {
+       fence->wait(Value);
+       return S_OK;
+--- a/src/d3d12/d3d12_heap.cpp
++++ b/src/d3d12/d3d12_heap.cpp
+@@ -57,11 +57,18 @@
+     return S_OK;
+   }
+ 
++#ifdef DXMT_NATIVE
++  D3D12_HEAP_DESC STDMETHODCALLTYPE
++  GetDesc() override {
++    return desc_;
++  }
++#else
+   virtual D3D12_HEAP_DESC *STDMETHODCALLTYPE
+   GetDesc(D3D12_HEAP_DESC *__ret) {
+     *__ret = desc_;
+     return __ret;
+   };
++#endif
+ };
+ 
+ HRESULT
+--- a/src/d3d12/d3d12_texture.cpp
++++ b/src/d3d12/d3d12_texture.cpp
+@@ -208,11 +208,18 @@
+ 
+   virtual void STDMETHODCALLTYPE Unmap(UINT Subresource, const D3D12_RANGE *pWrittenRange) {};
+ 
++#ifdef DXMT_NATIVE
++  D3D12_RESOURCE_DESC STDMETHODCALLTYPE
++  GetDesc() override {
++    return desc_;
++  }
++#else
+   virtual D3D12_RESOURCE_DESC *STDMETHODCALLTYPE
+   GetDesc(D3D12_RESOURCE_DESC *__ret) {
+     *__ret = desc_;
+     return __ret;
+   };
++#endif
+ 
+   virtual D3D12_GPU_VIRTUAL_ADDRESS STDMETHODCALLTYPE
+   GetGPUVirtualAddress() {
+--- a/src/d3d12/meson.build
++++ b/src/d3d12/meson.build
+@@ -13,7 +13,6 @@
+   'd3d12_resource_helper.cpp',
+   'd3d12_root_signature.cpp',
+   'd3d12_sampler.cpp',
+-  'd3d12_swapchain.cpp',
+   'd3d12_texture.cpp',
+   '../d3d10/d3d10_blob.cpp',
+ ]
+@@ -24,6 +23,7 @@
+ d3d12_deps = [ dxgi_dep, dxmt_dep, airconv_forward_dep, util_dep, winemetal_dep, dxbc_parser_dep ]
+ 
+ if dxmt_crossbuild
++  d3d12_src += ['d3d12_swapchain.cpp']
+   d3d12_lib = shared_library('d3d12', d3d12_src,
+     name_prefix         : '',
+     dependencies        : d3d12_deps,

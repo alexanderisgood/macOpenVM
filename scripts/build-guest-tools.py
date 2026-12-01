@@ -3,8 +3,9 @@
 """Build native ARM64 guest tools from explicitly supplied, pinned upstream ZIPs.
 
 No download, host driver installation, guest execution or VM modification occurs.
-Output is bounded to build/guest-tools. The source build does not require these
-optional artifacts; a prebuilt distribution must supply its reviewed ISO pins.
+Output is bounded to build/guest-tools or build/guest-tools-v06-candidate.
+The source build does not require these optional artifacts. A prebuilt
+distribution must supply its reviewed ISO pins.
 """
 import argparse
 import hashlib
@@ -20,6 +21,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 VIRTIO_SHA = "b054af39278900da9def6163f3b9b13e615b73b18b0fce33b47f6d89c76fa008"
 NEPTUNE_SHA = "512da8ef87eaf4f65282e2535bf1dc2b32b0b0f825508093532fbb1ab0b09116"
+NEPTUNE_V06_SHA = "723131a1d0a8b7f01037b7efe3b6ac7b90f034734460885fba0edd7d8c75425f"
 PACKAGES = [
     ("Network", "drivers/netkvm/netkvm.inf", "PCI\\VEN_1AF4&DEV_1000", "PCI\\VEN_1AF4&DEV_1041", "netkvm", False),
     ("Guest communication", "drivers/vioser/vioser.inf", "PCI\\VEN_1AF4&DEV_1003", "PCI\\VEN_1AF4&DEV_1043", "VirtioSerial", False),
@@ -116,8 +118,11 @@ def iso_files(data, normalize=False):
             # payload; normalize them as well as the ISO directory timestamps.
             at = start
             while at + 4 <= end and data[at+2] >= 4:
+                # hdiutil can align a trailing PD entry after an odd-length TF entry.
+                if at % 2 and at + 5 <= end and data[at:at+3] == b"\x00PD":
+                    at += 1
                 length = data[at+2]
-                if at + length > end:
+                if length < 4 or at + length > end:
                     raise ValueError("ISO system-use record")
                 tag = data[at:at+2]
                 if tag == b"TF":
@@ -189,9 +194,18 @@ def run(*args):
 
 
 def build(args):
+    candidate = args.neptune_v06_candidate
     virtio = archive(args.virtio_zip, VIRTIO_SHA)
-    neptune = archive(args.neptune_zip, NEPTUNE_SHA)
-    output = ROOT / "build/guest-tools"
+    neptune = archive(args.neptune_zip, NEPTUNE_V06_SHA if candidate else NEPTUNE_SHA)
+    output = ROOT / ("build/guest-tools-v06-candidate" if candidate else "build/guest-tools")
+    profiles = ("accelerated",) if candidate else ("basic", "display", "accelerated")
+    graphics_source = (
+        "VirtIO graphics v0.6: https://github.com/utmapp/viogpu-wddm/releases/tag/v0.6\r\n"
+        "Windows display driver source: https://github.com/utmapp/viogpu-wddm/tree/d25bb08c4a9cfb034f4db9ea9e2982a8be02e86b\r\n"
+        "Mesa source: https://github.com/utmapp/mesa/tree/68b837cda82b83e4778f60dc40b471b0545ea9c3\r\n"
+        if candidate else
+        "Neptune v0.4 (accelerated profile only): https://github.com/osy/kvm-guest-drivers-windows/releases/tag/v0.4\r\n"
+    )
     output.mkdir(parents=True, exist_ok=True)
     source = ROOT / "GuestAgent/Windows/Tools/installer.c"
     records = {}
@@ -204,7 +218,7 @@ def build(args):
             library = work / (dll + ".lib")
             run(args.llvm_bin / "llvm-dlltool", "-m", "arm64", "-d", definition, "-l", library)
             libraries.append(library)
-        for profile in ("basic", "display", "accelerated"):
+        for profile in profiles:
             stage = work / profile
             stage.mkdir()
             payload = {name: data for name, data in virtio.items()
@@ -219,7 +233,7 @@ def build(args):
                 payload["drivers/graphics/virtio-win_license.txt"] = virtio["drivers/display/virtio-win_license.txt"]
                 packages.append(("Accelerated graphics", "drivers/graphics/viogpu3d.inf", "PCI\\VEN_1AF4&DEV_1050", "PCI\\VEN_1AF4&DEV_1050", "VioGpu3D", True))
             payload["Driver sources.txt"] = ("VirtIO 0.1.302-1: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/\r\n"
-                "Neptune v0.4 (accelerated profile only): https://github.com/osy/kvm-guest-drivers-windows/releases/tag/v0.4\r\n"
+                + graphics_source +
                 "Installer source: https://github.com/alexanderisgood/macOpenVM/tree/main/GuestAgent/Windows/Tools\r\n").encode()
             (work / "payload.h").write_text(header(payload, packages))
             obj = work / "installer.obj"
@@ -262,6 +276,8 @@ def build(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--neptune-v06-candidate", action="store_true",
+                        help="Build the accelerated Guest Tools disc with the pinned v0.6 candidate")
     for argument in ("virtio-zip", "neptune-zip", "llvm-bin", "linker", "headers"):
         parser.add_argument("--" + argument, type=Path, required=True)
     build(parser.parse_args())

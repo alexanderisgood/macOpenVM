@@ -1,0 +1,249 @@
+--- a/src/d3d12/d3d12_command_encoder.hpp
++++ b/src/d3d12/d3d12_command_encoder.hpp
+@@ -19,6 +19,7 @@
+ #pragma once
+ 
+ #include "dxmt_texture.hpp"
++#include "util_svector.hpp"
+ #include <cstdint>
+ 
+ namespace dxmt {
+@@ -95,6 +96,7 @@
+   uint32_t render_target_width;
+   wmtcmd_render_nop cmd_head;
+   wmtcmd_base *cmd_tail;
++  small_vector<WMT::Reference<WMT::Buffer>, 2> index_buffers;
+   uint8_t dsv_planar_flags;
+   uint8_t dsv_readonly_flags;
+   uint8_t render_target_count;
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -19,6 +19,7 @@
+ #include "d3d12_command_allocator.hpp"
+ #include "com/com_pointer.hpp"
+ #include "dxmt_format.hpp"
++#include <algorithm>
+ 
+ namespace dxmt {
+ 
+@@ -116,8 +117,8 @@
+ 
+   std::array<D3D12_VERTEX_BUFFER_VIEW, D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT> vertex_buffers_;
+ 
+-  uint64_t index_buffer_address;
+-  WMT::Buffer index_buffer;
++  uint64_t index_buffer_size;
++  WMT::Reference<WMT::Buffer> index_buffer;
+   WMTIndexType index_type;
+   uint64_t index_offset;
+ 
+@@ -197,8 +198,8 @@
+ 
+     memset(vertex_buffers_.data(), 0, sizeof(vertex_buffers_));
+ 
+-    index_buffer_address = 0;
+-    index_buffer = {};
++    index_buffer_size = 0;
++    index_buffer = nullptr;
+     index_type = {};
+     index_offset = 0;
+ 
+@@ -477,9 +478,13 @@
+ 
+   void STDMETHODCALLTYPE
+   DrawIndexedInstanced(
+-      UINT IndexCountPerInstance, UINT InstanceCount, UINT StartVertexLocation, INT BaseVertexLocation,
++      UINT IndexCountPerInstance, UINT InstanceCount, UINT StartIndexLocation, INT BaseVertexLocation,
+       UINT StartInstanceLocation
+   ) {
++    const uint64_t stride = index_type == WMTIndexTypeUInt32 ? 4 : 2;
++    const uint64_t first = uint64_t(StartIndexLocation) * stride;
++    if (!index_buffer || first > index_buffer_size || uint64_t(IndexCountPerInstance) * stride > index_buffer_size - first)
++      return;
+     WMTPrimitiveType primitive_type;
+     uint32_t cp_count;
+     if (!to_metal_primitive_type(topology_, primitive_type, cp_count))
+@@ -487,13 +492,17 @@
+     DrawCallStatus status = PreDraw();
+     if (status == DrawCallStatus::Invalid)
+       return;
++    auto &buffers = static_cast<RenderEncoderData *>(allocator_->encoder_current)->index_buffers;
++    // A buffer selected by GPU address can be a different live view of an aliased range.
++    if (buffers.empty() || buffers.back().handle != index_buffer.handle)
++      buffers.push_back(index_buffer);
+     auto &cmd_draw = allocator_->EncodeRenderCommand<wmtcmd_render_draw_indexed>();
+     cmd_draw.type = WMTRenderCommandDrawIndexed;
+     cmd_draw.primitive_type = primitive_type;
+     cmd_draw.index_type = index_type;
+     cmd_draw.index_count = IndexCountPerInstance;
+     cmd_draw.index_buffer = index_buffer;
+-    cmd_draw.index_buffer_offset = index_offset + StartVertexLocation * (index_type == WMTIndexTypeUInt32 ? 4 : 2);
++    cmd_draw.index_buffer_offset = index_offset + first;
+     cmd_draw.instance_count = InstanceCount;
+     cmd_draw.base_vertex = BaseVertexLocation;
+     cmd_draw.base_instance = StartInstanceLocation;
+@@ -785,9 +794,13 @@
+   };
+ 
+   void STDMETHODCALLTYPE ResourceBarrier(UINT Count, const D3D12_RESOURCE_BARRIER *barriers) {
+-    // TODO: in the initial implementation, we force synchronize everything and ignore barriers (which can be used as
+-    // optimization hints later)
+-    if (Count && allocator_->encoder_current && allocator_->encoder_current->type == EncoderType::Compute)
++    if (!Count || !barriers || !allocator_->encoder_current)
++      return;
++    const bool alias = std::any_of(barriers, barriers + Count, [](const auto &barrier) {
++      return barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
++    });
++    // The queue fences adjacent encoders. Alias handles require this dependency even for the same encoder type.
++    if (alias || allocator_->encoder_current->type == EncoderType::Compute)
+       allocator_->InvalidateCurrentPass();
+   };
+ 
+@@ -941,15 +954,18 @@
+ 
+   void STDMETHODCALLTYPE
+   IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW *pView) {
+-    if (pView) {
+-      index_buffer_address = pView->BufferLocation;
+-      index_buffer = device_->LookupBufferByVA(pView->BufferLocation, &index_offset)->buffer();
+-      index_type = pView->Format == DXGI_FORMAT_R32_UINT ? WMTIndexTypeUInt32 : WMTIndexTypeUInt16;
+-    } else {
+-      index_buffer_address = 0;
+-      index_buffer = {};
+-      index_type = {};
+-      index_offset = {};
++    index_buffer = nullptr;
++    index_buffer_size = 0;
++    index_offset = 0;
++    if (!pView || (pView->Format != DXGI_FORMAT_R32_UINT && pView->Format != DXGI_FORMAT_R16_UINT))
++      return;
++    index_type = pView->Format == DXGI_FORMAT_R32_UINT ? WMTIndexTypeUInt32 : WMTIndexTypeUInt16;
++    const UINT stride = index_type == WMTIndexTypeUInt32 ? 4 : 2;
++    if (pView->BufferLocation % stride)
++      return;
++    if (auto allocation = device_->LookupBufferByVA(pView->BufferLocation, pView->SizeInBytes, &index_offset)) {
++      index_buffer = allocation->buffer();
++      index_buffer_size = pView->SizeInBytes;
+     }
+   };
+ 
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -24,6 +24,7 @@
+ #include "dxgi_interfaces.h"
+ #include "dxmt_format.hpp"
+ #include "log/log.hpp"
++#include <algorithm>
+ #include <bit>
+ #include <limits>
+ #include <map>
+@@ -113,7 +114,7 @@
+ 
+   dxmt::mutex residency_lock_;
+   WMT::Reference<WMT::ResidencySet> residency_set_;
+-  std::map<uint64_t, BufferAllocation *> interval_map_;
++  std::multimap<uint64_t, BufferAllocation *> interval_map_;
+ 
+ public:
+   MTLD3D12DeviceImpl(IMTLDXGIAdapter *adapter) : adapter_(adapter) {}
+@@ -820,8 +821,7 @@
+   HRESULT
+   RegisterResidencyAndVA(BufferAllocation *allocation, bool standalone) override {
+     std::unique_lock<dxmt::mutex> lock(residency_lock_);
+-    if (!interval_map_.emplace(allocation->gpuAddress(), allocation).second)
+-      return E_INVALIDARG;
++    interval_map_.emplace(allocation->gpuAddress(), allocation);
+     if (standalone) {
+       auto buffer = allocation->buffer();
+       residency_set_.addAllocations(&buffer, 1);
+@@ -833,8 +833,9 @@
+   HRESULT
+   UnregisterResidencyAndVA(BufferAllocation *allocation, bool standalone) override {
+     std::unique_lock<dxmt::mutex> lock(residency_lock_);
+-    const auto existing = interval_map_.find(allocation->gpuAddress());
+-    if (existing == interval_map_.end() || existing->second != allocation)
++    const auto [first, last] = interval_map_.equal_range(allocation->gpuAddress());
++    const auto existing = std::find_if(first, last, [&](const auto &entry) { return entry.second == allocation; });
++    if (existing == last)
+       return E_INVALIDARG;
+     interval_map_.erase(existing);
+     if (standalone) {
+@@ -845,17 +846,22 @@
+     return S_OK;
+   }
+ 
+-  BufferAllocation *
+-  LookupBufferByVA(D3D12_GPU_VIRTUAL_ADDRESS VA, uint64_t *pOffset) {
++  Rc<BufferAllocation>
++  LookupBufferByVA(D3D12_GPU_VIRTUAL_ADDRESS address, uint64_t bytes, uint64_t *offset) override {
+     std::unique_lock<dxmt::mutex> lock(residency_lock_);
+-    auto iter = interval_map_.upper_bound(VA);
+-    if (iter == interval_map_.begin()) {
+-      *pOffset = 0;
+-      return {};
+-    }
+-    --iter;
+-    *pOffset = VA - iter->first;
+-    return iter->second;
++    *offset = 0;
++    if (!address || !bytes)
++      return nullptr;
++    for (auto at = interval_map_.upper_bound(address); at != interval_map_.begin();) {
++      --at;
++      const uint64_t bufferOffset = address - at->first;
++      auto *allocation = at->second;
++      if (bufferOffset < allocation->allocationLength() && bytes <= allocation->allocationLength() - bufferOffset) {
++        *offset = bufferOffset;
++        return Rc<BufferAllocation>(allocation);
++      }
++    }
++    return nullptr;
+   }
+ };
+ 
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -220,7 +220,7 @@
+ 
+   virtual HRESULT UnregisterResidencyAndVA(BufferAllocation *allocation, bool standalone = true) = 0;
+ 
+-  virtual BufferAllocation *LookupBufferByVA(D3D12_GPU_VIRTUAL_ADDRESS VA, uint64_t *pOffset) = 0;
++  virtual Rc<BufferAllocation> LookupBufferByVA(D3D12_GPU_VIRTUAL_ADDRESS address, uint64_t bytes, uint64_t *offset) = 0;
+ 
+   EventListener event_listener;
+ };
+--- a/src/d3d12/d3d12_heap.cpp
++++ b/src/d3d12/d3d12_heap.cpp
+@@ -167,6 +167,9 @@
+   HRESULT ReservePlacement(UINT64 offset, UINT64 size) override {
+     if (!size || offset > desc_.SizeInBytes || size > desc_.SizeInBytes - offset)
+       return E_INVALIDARG;
++    // D3D12 buffer aliases are ordered by application barriers and have no texture metadata.
++    if (desc_.Flags == D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS)
++      return S_OK;
+     const UINT64 end = offset + size;
+     std::lock_guard lock(placement_mutex_);
+     auto next = placements_.lower_bound(offset);
+@@ -178,6 +181,8 @@
+   }
+ 
+   void ReleasePlacement(UINT64 offset) override {
++    if (desc_.Flags == D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS)
++      return;
+     std::lock_guard lock(placement_mutex_);
+     placements_.erase(offset);
+   }
+--- a/src/dxmt/dxmt_buffer.hpp
++++ b/src/dxmt/dxmt_buffer.hpp
+@@ -122,6 +122,11 @@
+     return gpuAddress_;
+   }
+ 
++  uint64_t
++  allocationLength() const noexcept {
++    return info_.length;
++  }
++
+   void
+   useSuballocation(uint32_t suballocation) noexcept {
+     current_suballocation_ = suballocation;

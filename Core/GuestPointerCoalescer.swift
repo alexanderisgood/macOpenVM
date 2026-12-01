@@ -22,9 +22,11 @@ public struct GuestPointerSample: Equatable, Sendable {
   @MainActor public final class Batch {
     private var sample: GuestPointerSample?
     private let replaceable: Bool
-    fileprivate init(_ sample: GuestPointerSample, replaceable: Bool) {
+    public let isButtonEdge: Bool
+    fileprivate init(_ sample: GuestPointerSample, replaceable: Bool, isButtonEdge: Bool) {
       self.sample = sample
       self.replaceable = replaceable
+      self.isButtonEdge = isButtonEdge
     }
 
     /// Seal before awaiting transmission; later motion needs a new queue slot.
@@ -56,7 +58,8 @@ public struct GuestPointerSample: Equatable, Sendable {
     if pending?.replace(with: sample) == true { return nil }
     // The coordinate of a down/up edge is immutable. Only later motion can
     // merge, otherwise a drag would start or finish at the wrong guest target.
-    let batch = Batch(sample, replaceable: isMotion)
+    let batch = Batch(
+      sample, replaceable: isMotion, isButtonEdge: (last?.buttons ?? 0) != sample.buttons)
     pending = batch
     return batch
   }

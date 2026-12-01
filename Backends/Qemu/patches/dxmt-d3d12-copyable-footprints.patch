@@ -1,0 +1,184 @@
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -413,77 +413,121 @@
+       const D3D12_RESOURCE_DESC *pDesc, UINT FirstSubresource, UINT SubresourceCount, UINT64 BaseOffset,
+       D3D12_PLACED_SUBRESOURCE_FOOTPRINT *pLayouts, UINT *pNumRows, UINT64 *pRowSizeInBytes, UINT64 *pTotalBytes
+   ) {
+-    UINT64 TotalBytes = 0;
+-    UINT64 Offset = 0;
+-    UINT BlockWidth = 1;
+     do {
+-      if (!pDesc)
++      if (!pDesc || !pDesc->Width || !pDesc->Height || !pDesc->DepthOrArraySize || !pDesc->SampleDesc.Count)
+         break;
+ 
+-      MTL_DXGI_FORMAT_DESC FormatDesc;
+-
+-      if (pDesc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+-        if (pDesc->Format != DXGI_FORMAT_UNKNOWN)
+-          break;
+-        FormatDesc.PixelFormat = WMTPixelFormatInvalid;
+-        FormatDesc.BytesPerTexel = 1;
++      const auto &desc = *pDesc;
++      const bool volume = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
++      const bool buffer = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
++      UINT arraySize = volume ? 1 : desc.DepthOrArraySize;
++      UINT mipLevels = desc.MipLevels;
++      UINT blockWidth = 1;
++      UINT bytesPerBlock = 1;
++      UINT planes = 1;
++      if (buffer) {
++        if (desc.Width > std::numeric_limits<UINT>::max() - (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) ||
++            desc.Height != 1 || arraySize != 1 || mipLevels != 1 || desc.Format != DXGI_FORMAT_UNKNOWN ||
++            desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality || desc.Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR)
++          break;
+       } else {
+-        if (FAILED(MTLQueryDXGIFormat(GetMTLDevice(), pDesc->Format, FormatDesc)))
+-          break;
+-
+-        if (FormatDesc.Flag & MTL_DXGI_FORMAT_BC)
+-          BlockWidth = 4;
+-        if (FormatDesc.Flag & MTL_DXGI_FORMAT_DEPTH_PLANER)
+-          IMPLEMENT_ME
+-        if (FormatDesc.Flag & MTL_DXGI_FORMAT_STENCIL_PLANER)
+-          IMPLEMENT_ME
+-        if (FormatDesc.BytesPerTexel == 0)
+-          IMPLEMENT_ME
++        const UINT max2D = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
++        const UINT max3D = D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION;
++        switch (desc.Dimension) {
++        case D3D12_RESOURCE_DIMENSION_TEXTURE1D:
++          if (desc.Width > D3D12_REQ_TEXTURE1D_U_DIMENSION || desc.Height != 1 ||
++              arraySize > D3D12_REQ_TEXTURE1D_ARRAY_AXIS_DIMENSION)
++            arraySize = 0;
++          break;
++        case D3D12_RESOURCE_DIMENSION_TEXTURE2D:
++          if (desc.Width > max2D || desc.Height > max2D || arraySize > D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION)
++            arraySize = 0;
++          break;
++        case D3D12_RESOURCE_DIMENSION_TEXTURE3D:
++          if (desc.Width > max3D || desc.Height > max3D || desc.DepthOrArraySize > max3D)
++            arraySize = 0;
++          break;
++        default:
++          arraySize = 0;
++          break;
++        }
++        if (!arraySize || (desc.SampleDesc.Count > 1 &&
++            (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || mipLevels != 1)))
++          break;
++
++        const UINT64 mipExtent = std::max({desc.Width, UINT64(desc.Height), volume ? UINT64(desc.DepthOrArraySize) : 1});
++        const UINT maxMipLevels = std::bit_width(mipExtent);
++        if (mipLevels > maxMipLevels)
++          break;
++        if (!mipLevels)
++          mipLevels = maxMipLevels;
++
++        MTL_DXGI_FORMAT_DESC format{};
++        if (FAILED(MTLQueryDXGIFormat(GetMTLDevice(), desc.Format, format)))
++          break;
++        switch (desc.Format) {
++        case DXGI_FORMAT_R24G8_TYPELESS:
++        case DXGI_FORMAT_D24_UNORM_S8_UINT:
++        case DXGI_FORMAT_R32G8X24_TYPELESS:
++        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
++          if (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D)
++            planes = 2;
++          break;
++        default:
++          break;
++        }
++        if (planes == 1 &&
++            ((format.Flag & MTL_DXGI_FORMAT_STENCIL_PLANER) ||
++             ((format.Flag & MTL_DXGI_FORMAT_DEPTH_PLANER) &&
++              desc.Format != DXGI_FORMAT_D32_FLOAT && desc.Format != DXGI_FORMAT_D16_UNORM)))
++          break;
++        blockWidth = (format.Flag & MTL_DXGI_FORMAT_BC) ? 4 : 1;
++        bytesPerBlock = format.BytesPerTexel;
++        if (planes == 1 && !bytesPerBlock)
++          break;
+       }
+ 
+-      for (unsigned i = 0; i < SubresourceCount; i++) {
+-        auto Subresource = FirstSubresource + i;
+-        auto MipLevel = Subresource % pDesc->MipLevels;
+-        auto Width = std::max(1u, (UINT)pDesc->Width >> MipLevel);
+-        Width = align(Width, BlockWidth);
+-        auto Height = 1u;
+-        switch (pDesc->Dimension) {
+-        case D3D12_RESOURCE_DIMENSION_TEXTURE2D:
+-        case D3D12_RESOURCE_DIMENSION_TEXTURE3D: {
+-          Height = std::max(1u, pDesc->Height >> MipLevel);
+-          break;
++      const UINT planeSubresources = mipLevels * arraySize;
++      const UINT available = planeSubresources * planes;
++      if (FirstSubresource > available || SubresourceCount > available - FirstSubresource)
++        break;
++
++      UINT64 totalBytes = 0;
++      for (UINT i = 0; i < SubresourceCount; ++i) {
++        const UINT subresource = FirstSubresource + i;
++        const UINT mipLevel = subresource % mipLevels;
++        const UINT width = align(std::max(1u, UINT(desc.Width >> mipLevel)), blockWidth);
++        const UINT height = align(std::max(1u, desc.Height >> mipLevel), blockWidth);
++        const UINT rows = height / blockWidth;
++        const UINT depth = volume ? std::max(1u, UINT(desc.DepthOrArraySize) >> mipLevel) : 1;
++        DXGI_FORMAT footprintFormat = desc.Format;
++        UINT blockSize = bytesPerBlock;
++        UINT pitchAlignment = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
++        if (planes > 1) {
++          const bool stencil = subresource >= planeSubresources;
++          footprintFormat = stencil ? DXGI_FORMAT_R8_TYPELESS : DXGI_FORMAT_R32_TYPELESS;
++          blockSize = stencil ? 1 : 4;
++          pitchAlignment = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+         }
+-        default:
+-          break;
+-        }
+-        Height = align(Height, BlockWidth);
+-        auto RowCount = Height / BlockWidth;
+-        auto Depth = 1u;
+-        if (pDesc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
+-          Depth = std::max(1u, (UINT)pDesc->DepthOrArraySize >> MipLevel);
+-        auto RowSize = (Width / BlockWidth) * FormatDesc.BytesPerTexel;
+-        auto RowPitch = align(RowSize, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+-        if (pLayouts) {
+-          pLayouts[i].Offset = BaseOffset + Offset;
+-          pLayouts[i].Footprint.Format = pDesc->Format;
+-          pLayouts[i].Footprint.Width = Width;
+-          pLayouts[i].Footprint.Height = Height;
+-          pLayouts[i].Footprint.Depth = Depth;
+-          pLayouts[i].Footprint.RowPitch = RowPitch;
+-        }
++        const UINT64 rowSize = UINT64(width / blockWidth) * blockSize;
++        const UINT rowPitch = UINT(align(rowSize, UINT64(pitchAlignment)));
++        const UINT64 offset = align(totalBytes, UINT64(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT));
++        // The final row needs its data bytes only. Earlier rows and depth slices use the aligned pitch.
++        totalBytes = offset + (UINT64(rows) * depth - 1) * rowPitch + rowSize;
++        if (BaseOffset > UINT64_MAX - totalBytes)
++          break;
++
++        if (pLayouts)
++          pLayouts[i] = {BaseOffset + offset, {footprintFormat, width, height, depth, rowPitch}};
+         if (pNumRows)
+-          pNumRows[i] = RowCount;
++          pNumRows[i] = rows;
+         if (pRowSizeInBytes)
+-          pRowSizeInBytes[i] = RowSize;
+-
+-        auto SubresourceSize = RowPitch * (RowCount - 1) + RowSize;
+-        SubresourceSize = align(SubresourceSize, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) * (Depth - 1) + SubresourceSize;
+-
+-        TotalBytes = Offset + SubresourceSize;
+-        Offset = align(TotalBytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
++          pRowSizeInBytes[i] = rowSize;
+       }
++      if (BaseOffset > UINT64_MAX - totalBytes)
++        break;
+       if (pTotalBytes)
+-        *pTotalBytes = TotalBytes;
++        *pTotalBytes = totalBytes;
+       return;
+     } while (0);
+     for (unsigned i = 0; i < SubresourceCount; i++) {

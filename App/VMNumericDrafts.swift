@@ -53,10 +53,12 @@ private enum VMNumericInput {
 @MainActor final class HardwareSettingsDraft: ObservableObject {
   @Published var cpuCountText: String
   @Published var memoryMiBText: String
+  @Published var nestedVirtualization: Bool
   private let configuration: VMConfiguration
 
   init(configuration: VMConfiguration) {
     self.configuration = configuration
+    nestedVirtualization = configuration.nestedVirtualization ?? false
     cpuCountText = String(configuration.cpuCount)
     memoryMiBText = String(configuration.memoryBytes / VMNumericInput.mebibyte)
   }
@@ -64,6 +66,7 @@ private enum VMNumericInput {
   func prepared(host: HostResources) throws -> (cpuCount: Int, memoryBytes: UInt64) {
     let values = try numericValues(host: host)
     var proposed = configuration
+    proposed.nestedVirtualization = nestedVirtualization
     proposed.cpuCount = values.cpuCount
     proposed.memoryBytes = values.memoryBytes
     try ConfigurationValidator.validate(proposed, host: host)
@@ -235,20 +238,35 @@ private enum VMCreationDraftInput {
 
 /// The current whole-GiB edit alone determines the requested capacity.
 @MainActor final class DiskCapacityDraft: ObservableObject {
-  @Published var capacityGiBText: String
+  static let maximumGiB: UInt64 = 2048
+
+  @Published var capacityGiBText = ""
   @Published var confirmationTarget: UInt64?
   private let configuration: VMConfiguration
 
   init(configuration: VMConfiguration) {
     self.configuration = configuration
-    capacityGiBText = String(configuration.diskBytes / VMNumericInput.gibibyte)
   }
 
   var currentCapacityDescription: String {
-    if configuration.diskBytes % VMNumericInput.gibibyte == 0 {
-      return "\(configuration.diskBytes / VMNumericInput.gibibyte) GiB"
+    Self.capacityDescription(bytes: configuration.diskBytes)
+  }
+
+  static func capacityDescription(bytes: UInt64) -> String {
+    if bytes.isMultiple(of: VMNumericInput.gibibyte) {
+      return "\(bytes / VMNumericInput.gibibyte) GiB"
     }
-    return "\(configuration.diskBytes) bytes"
+    return "\(bytes) bytes"
+  }
+
+  var currentWholeGiB: UInt64 { configuration.diskBytes / VMNumericInput.gibibyte }
+
+  var quickAdditionsGiB: [UInt64] {
+    guard configuration.diskBytes.isMultiple(of: VMNumericInput.gibibyte),
+      currentWholeGiB < Self.maximumGiB
+    else { return [] }
+    let remaining = Self.maximumGiB - currentWholeGiB
+    return remaining < 10 ? [remaining] : [10, 25, 50].filter { $0 <= remaining }
   }
 
   var inputError: String? {
@@ -260,7 +278,7 @@ private enum VMCreationDraftInput {
 
   func prepared() throws -> UInt64 {
     let gibibytes = try VMNumericInput.wholeNumber(
-      capacityGiBText, field: "New disk capacity (GiB)", minimum: 1, maximum: 2048)
+      capacityGiBText, field: "New disk size (GiB)", minimum: 1, maximum: Int(Self.maximumGiB))
     let target = UInt64(gibibytes) * VMNumericInput.gibibyte
     try Self.validate(target, largerThan: configuration.diskBytes)
     return target
@@ -268,7 +286,7 @@ private enum VMCreationDraftInput {
 
   static func validate(_ target: UInt64, largerThan current: UInt64) throws {
     guard current % 512 == 0, target > current, target % 512 == 0,
-      target >= VMNumericInput.gibibyte, target <= 2048 * VMNumericInput.gibibyte
+      target >= VMNumericInput.gibibyte, target <= Self.maximumGiB * VMNumericInput.gibibyte
     else {
       throw VMNumericInput.failure(
         "Choose a disk capacity larger than the current disk, up to 2,048 GiB.")

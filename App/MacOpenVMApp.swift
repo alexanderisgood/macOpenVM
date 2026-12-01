@@ -72,7 +72,10 @@ import Virtualization
         } else if displayLab.selected {
           RfbLabDesktopView(session: displayLab)
         } else {
-          DesktopView(session: session)
+          DesktopView(
+            session: session,
+            selectSoleSavedVM: qualificationRequest == nil && libraryNetworkQualification == nil
+          )
         }
       }
       .frame(minWidth: 640, minHeight: 420)
@@ -104,12 +107,7 @@ import Virtualization
             Button("Reconnect Display") { Task { await displayLab.connectDisplay() } }
               .keyboardShortcut("r", modifiers: [.command, .shift])
           } else {
-            Button("New Windows VM… · Experimental") {
-              session.requestLibraryNavigation(.newWindows)
-            }
-            .keyboardShortcut("n", modifiers: [.command, .shift])
-            .disabled(!session.canRequestLibraryNavigation)
-            Button("New Linux VM…") { session.requestLibraryNavigation(.newLinux) }
+            Button("New VM…") { session.requestLibraryNavigation(.newVM) }
               .keyboardShortcut("n").disabled(!session.canRequestLibraryNavigation)
             Button("Open VM…") { session.requestLibraryNavigation(.open) }.keyboardShortcut("o")
               .disabled(!session.canRequestLibraryNavigation)
@@ -133,30 +131,43 @@ import Virtualization
             Button("Force Stop…", action: displayLab.confirmForceStop)
               .disabled(!displayLab.canControlRuntime || displayLab.state == 0)
           } else {
+            Button("Start VM", action: session.start)
+              .disabled(!session.canRequestStart)
+            Button("Pause") { session.perform(.pause) }.disabled(session.state != .running)
+            Button("Resume") { session.perform(.resume) }.disabled(session.state != .paused)
+            Button(
+              session.isWaitingForWindowsShutdown
+                ? "Waiting for Windows to shut down…" : "Shut Down"
+            ) {
+              session.perform(.stop)
+            }
+            .disabled(session.state != .running)
+            Button("Force Stop…") { session.confirmForceStop() }
+              .disabled(
+                !session.isActive
+                  || VMStateMachine.destination(from: session.state, operation: .forceStop) == nil)
+            Divider()
             Button("Hardware Settings…", action: session.showHardwareSettings)
               .disabled(
                 session.configuration == nil || session.isBusy || session.showingLibrary
                   || session.creating)
-            Button("Disk Capacity… · Experimental", action: session.showDiskCapacitySettings)
+            Button("Expand Storage…", action: session.showDiskCapacitySettings)
               .disabled(!session.canEditDiskCapacity)
-            Button("Start VM", action: session.start)
-              .disabled(!session.canRequestStart)
+              .help("Shut down the VM before expanding its virtual disk.")
+            if session.configuration?.guest == .windows11 {
+              WindowsStorageGuideButton()
+            }
             Button("Networking Settings… · Experimental", action: session.showNetworkSettings)
               .disabled(!session.canEditNetworkSettings)
               .help("Change networking for a stopped VM. Changes apply on its next start.")
             Button("Graphics Settings… · Experimental", action: session.showGraphicsSettings)
               .disabled(!session.canEditGraphicsSettings)
+            Button("Enable Secure Boot…", action: session.confirmEnableWindowsSecureBoot)
+              .disabled(!session.canEnableWindowsSecureBoot)
+              .help("Enroll Microsoft ARM64 UEFI Secure Boot defaults for a stopped Windows VM.")
             Button("Copy VM… · Experimental", action: session.chooseCopyVM)
               .disabled(!session.canCopySelected)
               .help("Copy a stopped native Linux VM to a new folder on the same volume.")
-            Divider()
-            Button("Pause") { session.perform(.pause) }.disabled(session.state != .running)
-            Button("Resume") { session.perform(.resume) }.disabled(session.state != .paused)
-            Button("Shut Down") { session.perform(.stop) }.disabled(session.state != .running)
-            Button("Force Stop…") { session.confirmForceStop() }
-              .disabled(
-                !session.isActive
-                  || VMStateMachine.destination(from: session.state, operation: .forceStop) == nil)
             Divider()
             Button("Review VM…", action: session.showVMReview)
               .disabled(!session.canReviewSelectedVM)
@@ -229,6 +240,10 @@ import Virtualization
       WindowsSetupGuide(session: session)
     }
     .defaultSize(width: 660, height: 680)
+    Window("Windows Storage", id: "windows-storage") {
+      WindowsStorageGuide()
+    }
+    .defaultSize(width: 540, height: 450)
     Window("Install Guest Tools", id: "windows-guest-tools") {
       WindowsGuestToolsView(session: session)
     }
@@ -401,6 +416,8 @@ struct DesktopVMTrashConfirmation: Equatable {
         windowsLaunchReady = false
         windowsLaunchReadiness = .notChecked
         windowsReadinessGeneration = nil
+        windowsSecureBootStatus = nil
+        windowsSecureBootNotice = nil
       }
     }
   }
@@ -481,8 +498,16 @@ struct DesktopVMTrashConfirmation: Equatable {
   @Published var networkError: String?
   @Published private(set) var networkSharedPermission: SharedNetworkConfigurationPermission?
   @Published var creating = false {
-    didSet { if creating != oldValue { creationGeneration = UUID() } }
+    didSet {
+      if creating != oldValue { creationGeneration = UUID() }
+      if !creating {
+        creationImage = nil
+        unidentifiedCreationImage = nil
+      }
+    }
   }
+  private(set) var creationImage: URL?
+  @Published private(set) var unidentifiedCreationImage: URL?
   private var creationGeneration = UUID()
   var creationDraftNonce: UUID { creationGeneration }
   private var creationAdmission: DesktopCreationAdmission?
@@ -496,9 +521,12 @@ struct DesktopVMTrashConfirmation: Equatable {
   @Published private(set) var windowsDisplay: RfbLabSession?
   @Published private(set) var windowsLaunchReady = false
   @Published private(set) var windowsLaunchReadiness = WindowsLaunchReadiness.notChecked
+  @Published private(set) var windowsSecureBootStatus: QemuWindowsSecureBootStatus?
+  @Published private(set) var windowsSecureBootNotice: String?
   private var windowsReadinessGeneration: UUID?
   private var windowsReadinessRetryAdmissionClaimed = false
   private let windowsReadinessInspection: any DesktopWindowsReadinessInspecting
+  private let windowsSecureBoot: any DesktopWindowsSecureBootManaging
   @Published var showingLibrary = false
   @Published private var librarySheetReady = false
   private var windowObservation: DesktopWindowObservation?
@@ -575,6 +603,8 @@ struct DesktopVMTrashConfirmation: Equatable {
       NativeDesktopCreationLocationPresentation(),
     windowsReadinessInspection: any DesktopWindowsReadinessInspecting =
       NativeDesktopWindowsReadinessInspection(),
+    windowsSecureBoot: any DesktopWindowsSecureBootManaging =
+      NativeDesktopWindowsSecureBootManager(),
     vmCopy: any DesktopVMCopying = NativeDesktopVMCopy(),
     copyPresentation: any DesktopVMCopyPresenting = NativeDesktopVMCopyPresentation(),
     supportReportExport: any DesktopSupportReportExporting = NativeDesktopSupportReportExport(),
@@ -601,6 +631,7 @@ struct DesktopVMTrashConfirmation: Equatable {
     self.windowsCreationPreparation = windowsCreationPreparation
     self.creationLocationPresentation = creationLocationPresentation
     self.windowsReadinessInspection = windowsReadinessInspection
+    self.windowsSecureBoot = windowsSecureBoot
     self.vmCopy = vmCopy
     self.copyPresentation = copyPresentation
     self.supportReportExport = supportReportExport
@@ -616,6 +647,7 @@ struct DesktopVMTrashConfirmation: Equatable {
   weak var window: NSWindow? {
     didSet {
       if window !== oldValue {
+        dismissUnidentifiedCreationImage()
         selectionGeneration = UUID()
         creationGeneration = UUID()
         invalidateVMReview()
@@ -702,6 +734,7 @@ struct DesktopVMTrashConfirmation: Equatable {
       || pendingLibraryNavigation != nil
       || trashOperationInProgress
   }
+  var selectedMachineIsWorking: Bool { isBusy && !preparingNewVM }
   var selectedConfigurationURL: URL? { directory?.appendingPathComponent("configuration.json") }
 
   var currentOpenHistoryAdvice: VMOpenHistoryAdvice? {
@@ -976,10 +1009,79 @@ struct DesktopVMTrashConfirmation: Equatable {
 
   private func performLibraryNavigation(_ destination: VMLibraryNavigation) {
     switch destination {
-    case .newWindows: showWindowsCreation()
-    case .newLinux: showLinuxCreation()
+    case .newVM: chooseNewInstallationISO()
     case .open: chooseVM()
     }
+  }
+
+  var preparingNewVM: Bool { preparing && creationAdmission?.catalog == true }
+
+  private func chooseNewInstallationISO() {
+    guard canRequestLibraryNavigation, let request = makeCreationAdmission(catalog: true),
+      beginCreationPreparation(request)
+    else { return }
+    Task { [self] in
+      defer { finishCreationPreparation(request) }
+      guard creationAdmissionIsCurrent(request),
+        let image = await creationLocationPresentation.select(
+          folder: false, title: "Choose an installation ISO", on: request.owner),
+        await waitForCreationSheetDetachment(request)
+      else { return }
+      do {
+        let inspection = try await Task.detached(priority: .userInitiated) {
+          try InstallationISO.inspect(image)
+        }.value
+        guard creationAdmissionIsCurrent(request) else { return }
+        switch inspection {
+        case .linux: presentCreationDraft(image: image, resources: nil)
+        case .windows: await prepareWindowsCreation(image: image, request: request)
+        case .unidentified:
+          unidentifiedCreationImage = image
+          presentCreationDraft(image: image, resources: nil)
+        }
+      } catch {
+        showCreationImageError(error, request: request)
+      }
+    }
+  }
+
+  func dismissUnidentifiedCreationImage() {
+    guard unidentifiedCreationImage != nil else { return }
+    creating = false
+  }
+
+  func useUnidentifiedCreationImage(_ image: URL, profile: InstallationISO) {
+    guard unidentifiedCreationImage == image, creationDraftIsAvailable(nonce: creationGeneration)
+    else { return }
+    dismissUnidentifiedCreationImage()
+    switch profile {
+    case .linux: showLinuxCreation(image: image)
+    case .windows: showWindowsCreation(image: image)
+    case .unidentified: break
+    }
+  }
+
+  var canSelectWorkspaceVM: Bool {
+    canShowLibrary && canRequestLibraryNavigation && !showingLibrary
+  }
+
+  func selectWorkspaceVM(_ entry: VMLibraryEntry) {
+    guard canSelectWorkspaceVM, library.entries.contains(entry),
+      entry.configurationURL != selectedConfigurationURL || entry.vmID != configuration?.id
+    else { return }
+    selectVM(at: entry.configurationURL, expectedID: entry.vmID)
+  }
+
+  fileprivate func selectSoleSavedVM(in owner: NSWindow) {
+    guard window === owner, !hasPrivateDisplayEvaluation, configuration == nil,
+      canSelectWorkspaceVM, library.entries.count == 1,
+      let entry = library.entries.first,
+      FileManager.default.isReadableFile(atPath: entry.configurationURL.path)
+    else { return }
+    let request = VMLibraryOpeningRequest(
+      owner: owner, context: pickerContext(for: owner), selectionGeneration: selectionGeneration)
+    selectVM(
+      at: entry.configurationURL, expectedID: entry.vmID, opening: request, activateWindow: false)
   }
 
   func openSavedVM(_ entry: VMLibraryEntry, settings: Bool = false) {
@@ -1196,6 +1298,8 @@ struct DesktopVMTrashConfirmation: Equatable {
     windowsLaunchReady = false
     windowsLaunchReadiness = .notChecked
     windowsReadinessGeneration = nil
+    windowsSecureBootStatus = nil
+    windowsSecureBootNotice = nil
     appliedPixels = nil
     networkSharedPermission = nil
   }
@@ -1338,6 +1442,7 @@ struct DesktopVMTrashConfirmation: Equatable {
   /// Retained callbacks cannot use a replacement draft's picker context.
   func chooseCreationDraftLocation(
     folder: Bool, title: String? = nil, nonce: UUID,
+    expectedImage: InstallationISO? = nil,
     selected: @escaping @MainActor (URL) -> Void
   ) {
     guard creationDraftIsAvailable(nonce: nonce),
@@ -1350,11 +1455,44 @@ struct DesktopVMTrashConfirmation: Equatable {
       let result = await creationLocationPresentation.select(
         folder: folder, title: title, on: request.owner)
       guard creationAdmissionContextIsCurrent(request),
-        await waitForCreationSheetDetachment(request)
+        await waitForCreationSheetDetachment(request), let result
       else { return }
+      if let expectedImage {
+        do {
+          let inspection = try await Task.detached(priority: .userInitiated) {
+            try InstallationISO.inspect(result)
+          }.value
+          guard creationAdmissionIsCurrent(request) else { return }
+          if inspection != expectedImage {
+            switch inspection {
+            case .linux: presentCreationDraft(image: result, resources: nil)
+            case .windows: await prepareWindowsCreation(image: result, request: request)
+            case .unidentified:
+              throw VMError(
+                .invalidConfiguration, "macOpenVM couldn’t confirm this ISO’s setup profile.",
+                recovery: "Use New VM to review this image and choose its profile.")
+            }
+            return
+          }
+        } catch {
+          showCreationImageError(error, request: request)
+          return
+        }
+      }
       // The selected closure belongs to the old StateObject; do not deliver it if stale.
-      if let result { selected(result) }
+      selected(result)
     }
+  }
+
+  private func showCreationImageError(_ error: any Error, request: DesktopCreationAdmission) {
+    guard creationAdmissionIsCurrent(request), errorGeneration == request.errorGeneration,
+      errorMessage == nil
+    else { return }
+    show(
+      (error as? VMError)
+        ?? VMError(
+          .storage, "The installation image could not be read.",
+          recovery: "Choose a readable local ISO file."))
   }
 
   func creationDraftIsAvailable(nonce: UUID) -> Bool {
@@ -1436,7 +1574,9 @@ struct DesktopVMTrashConfirmation: Equatable {
 
   func chooseInstallationMedia() {
     guard !isBusy, configuration != nil, directory != nil else { return }
-    chooseCreationLocation(folder: false) { [weak self] url in self?.changeInstallationMedia(url) }
+    chooseCreationLocation(folder: false, title: "Choose an installation ISO") { [weak self] url in
+      self?.changeInstallationMedia(url)
+    }
   }
 
   func changeInstallationMedia(_ selected: URL?) {
@@ -1643,7 +1783,7 @@ struct DesktopVMTrashConfirmation: Equatable {
     hardwareError = nil
   }
 
-  func saveHardware(cpuCount: Int, memoryBytes: UInt64) {
+  func saveHardware(cpuCount: Int, memoryBytes: UInt64, nestedVirtualization: Bool? = nil) {
     guard editingHardware, !editingNetwork, !editingDiskCapacity, !editingGraphics,
       !reviewingVM, !creating, !showingLibrary, !preparing, stoppedSettingsOperation == nil,
       stoppedSettingsRuntimeIsIdle,
@@ -1669,11 +1809,17 @@ struct DesktopVMTrashConfirmation: Equatable {
           hardwareError = "Cancel and reopen the stopped VM before editing its settings."
           return
         }
-        let replacement = try await hardwareSettings.update(
-          in: directory, expected: original, cpuCount: cpuCount, memoryBytes: memoryBytes)
         var expected = original
         expected.cpuCount = cpuCount
         expected.memoryBytes = memoryBytes
+        if let nestedVirtualization,
+          nestedVirtualization != (original.nestedVirtualization ?? false)
+        {
+          expected.nestedVirtualization = nestedVirtualization
+        }
+        let replacement = try await hardwareSettings.update(
+          in: directory, expected: original, cpuCount: cpuCount, memoryBytes: memoryBytes,
+          nestedVirtualization: expected.nestedVirtualization)
         guard replacement == expected else {
           throw VMError(
             .storage, "The hardware-settings save could not be confirmed.",
@@ -1710,6 +1856,10 @@ struct DesktopVMTrashConfirmation: Equatable {
   var canEditDiskCapacity: Bool {
     configuration != nil && directory != nil && state == .stopped
       && !isBusy && !needsOwnershipRecovery && !showingLibrary && !creating
+  }
+
+  var diskVolumeAvailableBytes: Int? {
+    try? directory?.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
   }
 
   var canSaveDiskCapacity: Bool {
@@ -2039,9 +2189,7 @@ struct DesktopVMTrashConfirmation: Equatable {
         controller = nil
         editingDiskCapacity = false
         diskCapacityNotice =
-          replacement.guest == .windows11
-          ? "Virtual disk expanded. Start Windows and finish in Disk Management."
-          : "Virtual disk expanded. Expand the partition inside Linux to use the added space."
+          "Virtual disk expanded to \(DiskCapacityDraft.capacityDescription(bytes: targetBytes))."
         await refreshWindowsLaunchReadiness(for: replacement)
       } catch {
         let message =
@@ -2063,6 +2211,15 @@ struct DesktopVMTrashConfirmation: Equatable {
     directory = nil
     backend = nil
     controller = nil
+  }
+
+  func showWindowsSetupNetworkSettings() {
+    guard usesWindowsDriverDisc, canEditNetworkSettings,
+      let request = stoppedSettingsAdmission(), let owner = request.owner
+    else { return }
+    owner.makeKeyAndOrderFront(nil)
+    guard stoppedSettingsAdmissionIsCurrent(request) else { return }
+    showNetworkSettings()
   }
 
   func showNetworkSettings() {
@@ -2258,11 +2415,16 @@ struct DesktopVMTrashConfirmation: Equatable {
     }
   }
 
-  func showLinuxCreation() {
+  func showLinuxCreation(image: URL? = nil) {
     guard !isBusy, creationWorkflowIsIdle, !creating,
       let owner = window, owner.attachedSheet == nil
     else { return }
-    windowsCreationResources = nil
+    presentCreationDraft(image: image, resources: nil)
+  }
+
+  private func presentCreationDraft(image: URL?, resources: ReviewedQemuCreationResources?) {
+    creationImage = image
+    windowsCreationResources = resources
     creating = true
   }
 
@@ -2291,7 +2453,7 @@ struct DesktopVMTrashConfirmation: Equatable {
       return "Accelerated graphics · experimental"
     }
     let rate = gpuRefreshEvaluation == .hz120 ? 120 : 60
-    return "Requested: \(pixels.width) × \(pixels.height) at \(rate) Hz · experimental"
+    return "Accelerated · requested \(pixels.width) × \(pixels.height) at \(rate) Hz"
   }
 
   var canEditGraphicsSettings: Bool {
@@ -2439,6 +2601,7 @@ struct DesktopVMTrashConfirmation: Equatable {
     windowsLaunchReady = false
     windowsReadinessGeneration = nil
     windowsLaunchReadiness = .notChecked
+    windowsSecureBootStatus = nil
     guard selected.guest == .windows11 else { return }
     guard selected.guest == .windows11, selected.backend == .qemuHVF,
       selected.architecture == .arm64, selected.boot == .efi,
@@ -2451,7 +2614,14 @@ struct DesktopVMTrashConfirmation: Equatable {
       configurationURL: url, configuration: selected, profile: windowsReadinessProfile)
     windowsReadinessGeneration = request.generation
     windowsLaunchReadiness = .checking
+    let vmDirectory = directory
     let result = await windowsReadinessInspection.inspect(request)
+    let secureBootStatus: QemuWindowsSecureBootStatus? =
+      if let vmDirectory {
+        await windowsSecureBoot.inspect(configuration: selected, in: vmDirectory)
+      } else {
+        nil
+      }
     guard admissionIsCurrent(),
       request.canApply(
         generation: windowsReadinessGeneration, selectedURL: selectedConfigurationURL,
@@ -2464,6 +2634,7 @@ struct DesktopVMTrashConfirmation: Equatable {
     windowsWorker = result.worker
     windowsLaunchReady = result.worker != nil
     windowsLaunchReadiness = result.readiness
+    windowsSecureBootStatus = secureBootStatus
   }
 
   /// Stale inspection may release only its own still-checking result. A newer
@@ -2483,6 +2654,78 @@ struct DesktopVMTrashConfirmation: Equatable {
     return acceleratedDisplayEvaluation
       ? .accelerated
       : (displayEvaluation != nil || nativeDisplayEvaluation ? .twoDimensional : .basic)
+  }
+
+  var windowsSecureBootSummary: String {
+    WindowsSecureBootCopy.summary(for: windowsSecureBootStatus)
+  }
+
+  var canEnableWindowsSecureBoot: Bool {
+    currentStartupBlocker == nil && configuration?.guest == .windows11
+      && configuration?.backend == .qemuHVF && directory != nil
+      && (state == .stopped || state == .failed)
+      && !isBusy && !needsOwnershipRecovery && windowsRuntime == nil
+      && !showingLibrary && !creating && !editingHardware && !editingNetwork
+      && !editingGraphics && !editingDiskCapacity && !reviewingVM
+      && windowsSecureBootStatus == .disabledCanEnable
+  }
+
+  func confirmEnableWindowsSecureBoot() {
+    guard canEnableWindowsSecureBoot, let owner = window, owner.attachedSheet == nil else {
+      return
+    }
+    releaseInput()
+    let alert = NSAlert()
+    alert.alertStyle = .informational
+    alert.messageText = WindowsSecureBootCopy.confirmationTitle
+    alert.informativeText = WindowsSecureBootCopy.confirmationMessage
+    alert.addButton(withTitle: "Enable Secure Boot")
+    alert.addButton(withTitle: "Cancel")
+    alert.beginSheetModal(for: owner) { [weak self] response in
+      guard response == .alertFirstButtonReturn else { return }
+      Task { @MainActor [weak self] in
+        self?.enableWindowsSecureBoot()
+      }
+    }
+  }
+
+  func enableWindowsSecureBoot() {
+    guard canEnableWindowsSecureBoot, let selected = configuration, let directory,
+      let request = stoppedSettingsAdmission()
+    else { return }
+    preparing = true
+    let preparation = preparationGeneration
+    windowsSecureBootNotice = nil
+    Task { [self] in
+      defer {
+        if preparing && preparationGeneration == preparation { preparing = false }
+      }
+      do {
+        let result = try await windowsSecureBoot.enable(
+          configuration: selected, in: directory)
+        guard preparing && preparationGeneration == preparation,
+          stoppedSettingsAdmissionIsCurrent(request), configuration == selected
+        else { return }
+        windowsSecureBootStatus = .enabled
+        if result.alreadyEnabled {
+          windowsSecureBootNotice = "Secure Boot is already enabled for this VM."
+        } else if result.preservedVariableCount > 0 {
+          windowsSecureBootNotice =
+            "Secure Boot enabled with Microsoft ARM64 defaults (\(result.preservedVariableCount) existing UEFI variables preserved). It takes effect on next start."
+        } else {
+          windowsSecureBootNotice =
+            "Secure Boot enabled with Microsoft ARM64 defaults. It takes effect on next start."
+        }
+        await refreshWindowsLaunchReadiness(for: selected) { [weak self] in
+          guard let self else { return false }
+          return self.preparing && self.preparationGeneration == preparation
+            && self.stoppedSettingsAdmissionIsCurrent(request)
+        }
+      } catch {
+        guard stoppedSettingsAdmissionIsCurrent(request) else { return }
+        show(error)
+      }
+    }
   }
 
   var canRecheckWindowsReadiness: Bool {
@@ -2516,25 +2759,27 @@ struct DesktopVMTrashConfirmation: Equatable {
     }
   }
 
-  func showWindowsCreation() {
+  func showWindowsCreation(image: URL? = nil) {
     guard !isBusy, !creating,
       let request = makeCreationAdmission(catalog: true)
     else { return }
     guard beginCreationPreparation(request) else { return }
     Task { [self] in
       defer { finishCreationPreparation(request) }
+      await prepareWindowsCreation(image: image, request: request)
+    }
+  }
+
+  private func prepareWindowsCreation(image: URL?, request: DesktopCreationAdmission) async {
+    guard creationAdmissionIsCurrent(request) else { return }
+    do {
+      let resources = try await windowsCreationPreparation.resources()
       guard creationAdmissionIsCurrent(request) else { return }
-      do {
-        // This adapter invokes the unchanged real registered-catalog factory.
-        let resources = try await windowsCreationPreparation.resources()
-        guard creationAdmissionIsCurrent(request) else { return }
-        windowsCreationResources = resources
-        creating = true
-      } catch {
-        surfaceCreationFailure(
-          "Windows creation requires the verified development backend on Apple silicon and macOS 27 or later. Its resources could not be confirmed on this Mac.",
-          request: request)
-      }
+      presentCreationDraft(image: image, resources: resources)
+    } catch {
+      surfaceCreationFailure(
+        "The Windows runtime could not be confirmed. Windows creation requires the verified runtime on Apple silicon and macOS \(WindowsLaunchReadiness.minimumHostMajorVersion) or later.",
+        request: request)
     }
   }
 
@@ -2928,50 +3173,52 @@ struct DesktopVMTrashConfirmation: Equatable {
 
   private func startWindows(
     _ selected: VMConfiguration, in directory: URL,
-    initialConsole: WindowsDisplayConsole = .gpu
+    initialConsole: WindowsDisplayConsole? = nil
   ) {
     guard canStartSelected, !isBusy, let worker = windowsWorker else { return }
     let requestedDisplay: ReviewedQemu2DDisplay?
     let acceleratedDisplay: ReviewedQemuAcceleratedDisplay?
     do {
-      // GPU trials carry explicitly measured, bounded initial dimensions.
-      // Measuring the library here substitutes its smaller window before the
-      // guest enters fullscreen. Live matching still measures the guest view.
       if !hasPrivateDisplayEvaluation {
-        requestedDisplay = try windowsGraphicsSettings.reviewedInitialDisplay(
+        requestedDisplay = nil
+        acceleratedDisplay = try windowsGraphicsSettings.reviewedAcceleratedDisplay(
           hostMaximumFramesPerSecond: window?.screen?.maximumFramesPerSecond)
-      } else if nativeDisplayEvaluation && !acceleratedDisplayEvaluation {
-        guard let window, let content = window.contentView,
-          let pixels = GuestBackingGeometry.pixels(
-            forBackingBounds: content.convertToBacking(
-              content.convert(window.contentLayoutRect, from: nil)))
-        else {
-          throw VMError(
-            .invalidConfiguration, "The native VM viewport is unavailable.",
-            recovery: "Open the VM window and try again.")
-        }
-        requestedDisplay = try ReviewedQemu2DDisplay(initialPixels: pixels)
       } else {
-        requestedDisplay = displayEvaluation
-      }
-      if acceleratedDisplayEvaluation {
-        guard let pixels = requestedDisplay?.initialPixels else {
-          throw VMError(
-            .invalidConfiguration, "The GPU viewport dimensions are unavailable.",
-            recovery: "Open the VM window and try again.")
-        }
-        if gpuRefreshEvaluation == .hz120 {
-          guard let maximum = window?.screen?.maximumFramesPerSecond, maximum >= 120 else {
+        // Private GPU trials carry measured dimensions. Live matching measures
+        // the guest viewport after the window opens.
+        if nativeDisplayEvaluation && !acceleratedDisplayEvaluation {
+          guard let window, let content = window.contentView,
+            let pixels = GuestBackingGeometry.pixels(
+              forBackingBounds: content.convertToBacking(
+                content.convert(window.contentLayoutRect, from: nil)))
+          else {
             throw VMError(
-              .invalidConfiguration, "The selected Mac display does not provide 120 Hz.",
-              recovery: "Move the VM to the 120 Hz display before starting the trial.")
+              .invalidConfiguration, "The native VM viewport is unavailable.",
+              recovery: "Open the VM window and try again.")
           }
+          requestedDisplay = try ReviewedQemu2DDisplay(initialPixels: pixels)
+        } else {
+          requestedDisplay = displayEvaluation
         }
-        acceleratedDisplay = try ReviewedQemuAcceleratedDisplay(
-          initialPixels: pixels, separateFirmware: true, hostWindow: .fourGiB,
-          refreshRate: gpuRefreshEvaluation)
-      } else {
-        acceleratedDisplay = nil
+        if acceleratedDisplayEvaluation {
+          guard let pixels = requestedDisplay?.initialPixels else {
+            throw VMError(
+              .invalidConfiguration, "The GPU viewport dimensions are unavailable.",
+              recovery: "Open the VM window and try again.")
+          }
+          if gpuRefreshEvaluation == .hz120 {
+            guard let maximum = window?.screen?.maximumFramesPerSecond, maximum >= 120 else {
+              throw VMError(
+                .invalidConfiguration, "The selected Mac display does not provide 120 Hz.",
+                recovery: "Move the VM to the 120 Hz display before starting the trial.")
+            }
+          }
+          acceleratedDisplay = try ReviewedQemuAcceleratedDisplay(
+            initialPixels: pixels, separateFirmware: true, hostWindow: .fourGiB,
+            refreshRate: gpuRefreshEvaluation)
+        } else {
+          acceleratedDisplay = nil
+        }
       }
     } catch {
       show(error)
@@ -2980,7 +3227,7 @@ struct DesktopVMTrashConfirmation: Equatable {
     preparing = true
     let runtime = DesktopWindowsRuntime(
       configuration: selected, directory: directory, worker: worker,
-      displayEvaluation: acceleratedDisplayEvaluation ? nil : requestedDisplay,
+      displayEvaluation: acceleratedDisplay == nil ? requestedDisplay : nil,
       acceleratedDisplay: acceleratedDisplay, producerCapture: evaluationProducerCapture)
     // Store the actual parent lifetime before its first launch suspension.
     windowsRuntime = runtime
@@ -3018,9 +3265,19 @@ struct DesktopVMTrashConfirmation: Equatable {
         }
       }
     }
+    let privateDisplayEvaluation = hasPrivateDisplayEvaluation
     Task { [self, runtime] in
       defer { preparing = false }
       do {
+        let console: WindowsDisplayConsole
+        if let initialConsole {
+          console = initialConsole
+        } else {
+          console = await WindowsDisplayConsole.forStartup(
+            installationMedia: selected.installationMedia,
+            privateDisplayEvaluation: privateDisplayEvaluation)
+        }
+        guard windowsRuntime === runtime else { return }
         try await runtime.launch()
         guard windowsRuntime === runtime, runtime.phase == .running,
           let context = runtime.displayContext
@@ -3033,10 +3290,10 @@ struct DesktopVMTrashConfirmation: Equatable {
             else { return nil }
             return runtime.launchGeneration
           },
-          displayConsoleSelection: requestedDisplay != nil
-            && (acceleratedDisplay == nil || acceleratedDisplay?.separateFirmware == true),
+          displayConsoleSelection: acceleratedDisplay?.separateFirmware
+            ?? (requestedDisplay != nil),
           nativeResolutionEvaluation: acceleratedDisplay != nil,
-          initialConsole: initialConsole)
+          initialConsole: console)
         showingLibrary = false
         errorMessage = nil
       } catch {
@@ -3280,6 +3537,9 @@ struct DesktopVMTrashConfirmation: Equatable {
 
 private struct DesktopView: View {
   @ObservedObject var session: DesktopSession
+  let selectSoleSavedVM: Bool
+  @State private var triedInitialSelection = false
+
   var body: some View {
     Group {
       if let backend = session.backend, session.isActive {
@@ -3296,6 +3556,8 @@ private struct DesktopView: View {
         RfbLabDesktopView(
           session: display, guestName: session.configuration?.name,
           waitingForWindowsShutdown: session.isWaitingForWindowsShutdown)
+      } else if let image = session.unidentifiedCreationImage {
+        unidentifiedInstallation(image)
       } else if session.creating {
         if let resources = session.windowsCreationResources {
           WindowsCreationView(session: session, resources: resources).id(session.creationDraftNonce)
@@ -3309,12 +3571,23 @@ private struct DesktopView: View {
     .navigationTitle("macOpenVM")
     .navigationSubtitle(
       session.creating
-        ? (session.windowsCreationResources == nil ? "New Linux VM" : "New Windows VM")
+        ? "New VM"
         : session.configuration?.name ?? "Virtual machines"
     )
     .toolbar(.hidden, for: .windowToolbar)
     .modifier(OwningWindowDismissPolicy(session: session))
-    .background(WindowAnchor(onWindow: { if let window = $0 { session.window = window } }))
+    .background(
+      WindowAnchor { owner in
+        guard let owner else { return }
+        session.window = owner
+        guard selectSoleSavedVM else { return }
+        Task { @MainActor [weak owner] in
+          guard let owner, session.window === owner, !triedInitialSelection else { return }
+          triedInitialSelection = true
+          session.selectSoleSavedVM(in: owner)
+        }
+      }
+    )
     .sheet(
       isPresented: $session.editingHardware, onDismiss: session.hardwareSettingsDismissed
     ) {
@@ -3427,70 +3700,102 @@ private struct DesktopView: View {
   }
 
   private var workspace: some View {
-    VMGlassGroup {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 24) {
-          HStack(alignment: .center, spacing: 20) {
-            Text("Virtual machines")
-              .font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            if session.configuration != nil {
-              newMachineMenu
-              Button("Open…", systemImage: "folder", action: session.chooseVM)
-                .vmGlassControl().disabled(session.isBusy)
-                .accessibilityLabel("Open another virtual machine")
-            }
+    HStack(spacing: 0) {
+      VMLibrarySidebar(session: session, library: session.library) {
+        HStack(spacing: 8) {
+          Button("New VM…", systemImage: "plus") {
+            session.requestLibraryNavigation(.newVM)
           }
+          .buttonStyle(.borderedProminent).disabled(!session.canRequestLibraryNavigation)
+          .help("Choose a Windows or Linux installation ISO")
+          Button("Open…", systemImage: "folder") { session.requestLibraryNavigation(.open) }
+            .buttonStyle(.bordered).disabled(!session.canRequestLibraryNavigation)
+            .accessibilityLabel("Open a virtual machine")
+        }
+        .controlSize(.regular)
+        if session.preparingNewVM {
+          HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text("Preparing installation image…").font(.caption).vmSupportingText()
+          }
+          .accessibilityElement(children: .combine)
+        }
+      }
+      Divider()
+      ScrollView {
+        VStack(alignment: .leading, spacing: 20) {
           if let configuration = session.configuration {
             VMOpenHistoryAdviceView(
               advice: session.currentOpenHistoryAdvice, dismiss: session.dismissOpenHistoryAdvice)
             selectedMachine(configuration)
-            SavedVMLibrarySummary(
-              library: session.library, canOpen: session.canShowLibrary, open: session.showLibrary)
           } else {
-            SavedVMLibrarySummary(
-              library: session.library, canOpen: session.canShowLibrary, open: session.showLibrary)
-            VMContentCard {
-              Label("Open or create a VM", systemImage: "desktopcomputer")
-                .font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 10) {
+              Image(systemName: "desktopcomputer").font(.system(size: 32))
+                .foregroundStyle(Color.accentColor).accessibilityHidden(true)
               Text(
-                "Continue with an existing virtual machine, or create one from your installation image."
+                session.library.entries.isEmpty
+                  ? "Create your first VM" : "Select a virtual machine"
+              )
+              .font(.title.weight(.semibold)).accessibilityAddTraits(.isHeader)
+              Text(
+                session.library.entries.isEmpty
+                  ? "Choose New VM to start from an installation ISO, or Open to add a saved VM."
+                  : "Choose a VM from the sidebar to see its settings and start it."
               )
               .font(.callout).vmSupportingText()
-              HStack(spacing: 12) {
-                Button("Open VM…", systemImage: "folder", action: session.chooseVM)
-                  .vmGlassControl(prominent: true).disabled(session.isBusy)
-                newMachineMenu
-              }
             }
+            .padding(.vertical, 14)
           }
-          hostDetails
+          if session.configuration == nil { hostDetails }
         }
-        .frame(maxWidth: 780, alignment: .leading)
-        .padding(32)
+        .frame(maxWidth: 680, alignment: .leading)
+        .padding(28)
         .frame(maxWidth: .infinity, alignment: .center)
       }
     }
     .background(Color(nsColor: .windowBackgroundColor))
+    .onAppear { session.library.reload() }
   }
 
-  private var newMachineMenu: some View {
-    Menu {
-      Button("Windows VM…", action: session.showWindowsCreation)
-        .accessibilityLabel("Create a Windows 11 ARM64 virtual machine")
-      Button("Linux VM…", action: session.showLinuxCreation)
-        .accessibilityLabel("Create an ARM64 Linux virtual machine")
-    } label: {
-      Label("New VM", systemImage: "plus")
+  private func unidentifiedInstallation(_ image: URL) -> some View {
+    ScrollView {
+      VMContentCard("Check the installation image") {
+        Label(image.lastPathComponent, systemImage: "opticaldisc")
+          .font(.callout.weight(.semibold)).lineLimit(2).truncationMode(.middle)
+          .help(image.path)
+        Text(
+          "macOpenVM couldn’t confirm both the operating system and architecture. If you know this ISO supports ARM64 EFI boot, choose its setup profile."
+        )
+        .font(.callout).vmSupportingText().fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 8) {
+          Button("Windows 11 ARM64") {
+            session.useUnidentifiedCreationImage(image, profile: .windows)
+          }.vmGlassControl()
+          Button("Linux ARM64") {
+            session.useUnidentifiedCreationImage(image, profile: .linux)
+          }.vmGlassControl()
+        }
+        Divider()
+        HStack {
+          Button("Cancel", action: session.dismissUnidentifiedCreationImage)
+            .vmGlassControl().keyboardShortcut(.cancelAction)
+          Spacer()
+          Button("Choose Another ISO…") {
+            session.dismissUnidentifiedCreationImage()
+            session.requestLibraryNavigation(.newVM)
+          }.vmGlassControl(prominent: true)
+        }
+      }
+      .frame(maxWidth: 620)
+      .padding(28).frame(maxWidth: .infinity)
     }
-    .menuStyle(.button).vmGlassControl().fixedSize().disabled(session.isBusy)
   }
 
   private var hostDetails: some View {
     DisclosureGroup {
       VStack(alignment: .leading, spacing: 12) {
         Text(
-          "Windows 11 ARM64 requires the verified development runtime and macOS 27 or later. Guided installation is experimental."
+          "Windows 11 ARM64 requires the bundled runtime and macOS \(WindowsLaunchReadiness.minimumHostMajorVersion) or later."
         )
         Text(session.capabilitySummary)
         Text("Supply your own installation image. No operating-system media is bundled.")
@@ -3502,7 +3807,7 @@ private struct DesktopView: View {
     }
   }
 
-  private func selectedMachine(_ configuration: VMConfiguration) -> some View {
+  @ViewBuilder private func selectedMachine(_ configuration: VMConfiguration) -> some View {
     VMContentCard {
       HStack(alignment: .top, spacing: 18) {
         Image(systemName: "desktopcomputer")
@@ -3530,48 +3835,42 @@ private struct DesktopView: View {
         }
         .accessibilityElement(children: .contain)
       }
-      HStack(spacing: 12) {
+      HStack(spacing: 10) {
         Button("Start", systemImage: "play.fill", action: session.start)
-          .vmGlassControl(prominent: true).keyboardShortcut(.return)
+          .vmGlassControl(prominent: true).keyboardShortcut(.return, modifiers: [.command])
           .disabled(!session.canRequestStart)
           .accessibilityLabel("Start \(configuration.name)")
-        selectedMachineSettings(configuration)
-        if session.usesWindowsDriverDisc {
-          WindowsGuestToolsButton().vmGlassControl()
-        }
+        Spacer(minLength: 0)
+        selectedMachineFileActions(configuration)
       }
       selectedMachineWarnings(configuration)
-      if let warning = session.graphicsPreferencesWarning, configuration.guest == .windows11 {
-        Label(warning, systemImage: "exclamationmark.triangle")
-          .font(.callout).fixedSize(horizontal: false, vertical: true)
-          .accessibilityLabel("Remembered graphics settings: \(warning)")
-      }
-      if let notice = session.diskCapacityNotice {
-        VStack(alignment: .leading, spacing: 6) {
-          Label(notice, systemImage: "info.circle").font(.callout).vmSupportingText()
-            .fixedSize(horizontal: false, vertical: true)
-          if configuration.guest == .windows11 {
-            WindowsSetupGuideButton(title: "Finish expanding Windows storage…")
-              .vmGlassControl()
-          }
+      if configuration.guest == .windows11 && session.windowsLaunchReadiness == .ready {
+        DisclosureGroup("Startup checks") {
+          WindowsReadinessView(
+            readiness: session.windowsLaunchReadiness,
+            canRecheck: session.canRecheckWindowsReadiness,
+            recheck: session.recheckWindowsReadiness
+          )
+          .padding(.top, 8)
         }
+        .font(.callout)
       }
-      if session.isBusy {
+      if session.selectedMachineIsWorking {
         HStack(spacing: 8) {
           ProgressView().controlSize(.small)
           Text("Preserving VM files and completing the operation…")
             .font(.callout).vmSupportingText()
         }.accessibilityElement(children: .combine)
       }
-      Divider()
-      selectedMachineDetails(configuration)
     }
+    selectedMachineSettings(configuration)
+    selectedMachineMedia(configuration)
   }
 
   private var selectedMachineStatus: (title: String, symbol: String) {
     if session.needsOwnershipRecovery { return ("Needs recovery", "exclamationmark.triangle") }
     if session.currentStartupBlocker != nil { return ("Needs review", "exclamationmark.triangle") }
-    if session.isBusy { return ("Working…", "hourglass") }
+    if session.selectedMachineIsWorking { return ("Working…", "hourglass") }
     if session.state == .failed { return ("Needs attention", "exclamationmark.circle") }
     return session.state == .stopped
       ? ("Stopped", "stop.circle") : ("Selected", "checkmark.circle")
@@ -3607,144 +3906,164 @@ private struct DesktopView: View {
     }
   }
 
-  private func selectedMachineSettings(_ configuration: VMConfiguration) -> some View {
-    Menu {
-      Button("Hardware…", systemImage: "cpu", action: session.showHardwareSettings)
-        .disabled(session.isBusy).accessibilityLabel("Hardware settings")
-      if configuration.guest == .windows11 {
-        Button("Graphics…", systemImage: "display", action: session.showGraphicsSettings)
-          .disabled(!session.canEditGraphicsSettings)
-          .accessibilityLabel("Windows graphics settings")
-      }
-      Button(
-        "Networking… · Experimental", systemImage: "network", action: session.showNetworkSettings
-      )
-      .disabled(!session.canEditNetworkSettings)
-      .accessibilityLabel("Networking settings, experimental")
-      .help("Edit networking while this VM is stopped. Changes apply on its next start.")
-      Button(
-        "Disk Capacity…", systemImage: "externaldrive", action: session.showDiskCapacitySettings
-      )
-      .disabled(!session.canEditDiskCapacity)
-      .accessibilityLabel("Expand disk capacity, experimental")
-      .help("Expand the virtual disk while this VM is stopped.")
-      Divider()
-      Menu("Installation image") {
-        Button(
-          configuration.installationMedia == nil ? "Attach Image…" : "Change Image…",
-          systemImage: "opticaldisc", action: session.chooseInstallationMedia
-        )
-        .disabled(session.isBusy).accessibilityLabel("Choose an installation image")
-        if configuration.installationMedia != nil {
-          Button("Detach Image", systemImage: "eject") { session.changeInstallationMedia(nil) }
-            .disabled(session.isBusy).accessibilityLabel("Detach the installation image")
-        }
-      }
-      Menu(
-        session.usesWindowsDriverDisc
-          ? "Windows driver disc · Experimental" : "Tools image · Experimental"
-      ) {
-        Button(
-          session.usesWindowsDriverDisc
-            ? "Attach Driver Disc…"
-            : configuration.supportMedia == nil ? "Attach Tools…" : "Change Tools…",
-          systemImage: "opticaldisc", action: session.chooseSupportMedia
-        )
-        .disabled(session.isBusy)
-        .accessibilityLabel(
-          session.usesWindowsDriverDisc
-            ? "Attach the reviewed Windows driver disc, experimental" : "Choose a tools image")
-        if configuration.supportMedia != nil {
-          Button(
-            session.usesWindowsDriverDisc ? "Detach Driver Disc" : "Detach Tools",
-            systemImage: "eject"
-          ) {
-            session.changeSupportMedia(nil)
-          }
-          .disabled(session.isBusy)
-          .accessibilityLabel(
-            session.usesWindowsDriverDisc
-              ? "Detach the Windows driver disc" : "Detach the tools image")
-        }
-      }
-      Divider()
+  private func selectedMachineFileActions(_ configuration: VMConfiguration) -> some View {
+    Menu("File Actions", systemImage: "ellipsis") {
       Button(
         "Review VM Files…", systemImage: "doc.text.magnifyingglass", action: session.showVMReview
       )
       .disabled(!session.canReviewSelectedVM)
       .accessibilityLabel("Review selected VM files and recorded metadata")
-      Button("Copy VM… · Experimental", systemImage: "doc.on.doc", action: session.chooseCopyVM)
-        .disabled(!session.canCopySelected)
-        .help("Copy a stopped native Linux VM. The new copy starts disconnected.")
-    } label: {
-      Label("Settings", systemImage: "slider.horizontal.3")
+      if configuration.guest == .linux {
+        Button("Copy VM…", systemImage: "doc.on.doc", action: session.chooseCopyVM)
+          .disabled(!session.canCopySelected)
+          .help("Copy a stopped native Linux VM. The new copy starts disconnected.")
+      }
     }
     .menuStyle(.button).vmGlassControl().fixedSize()
-    .accessibilityLabel("Settings and file actions for \(configuration.name)")
   }
 
-  private func selectedMachineDetails(_ configuration: VMConfiguration) -> some View {
-    DisclosureGroup {
-      VStack(alignment: .leading, spacing: 16) {
-        HStack(spacing: 28) {
-          machineMetric("CPUs", value: "\(configuration.cpuCount)")
-          machineMetric(
-            "Memory",
-            value: configuration.memoryBytes % 1_073_741_824 == 0
-              ? "\(configuration.memoryBytes / 1_073_741_824) GiB"
-              : "\(configuration.memoryBytes / 1_048_576) MiB")
-          machineMetric("Disk capacity", value: "\(configuration.diskBytes / 1_073_741_824) GiB")
+  private func selectedMachineSettings(_ configuration: VMConfiguration) -> some View {
+    let memory =
+      configuration.memoryBytes % 1_073_741_824 == 0
+      ? "\(configuration.memoryBytes / 1_073_741_824) GiB"
+      : "\(configuration.memoryBytes / 1_048_576) MiB"
+    return VMContentCard("Settings") {
+      machineRow(
+        "Hardware", symbol: "cpu", detail: "\(configuration.cpuCount) CPUs · \(memory) memory"
+      ) {
+        Button("Edit…", action: session.showHardwareSettings)
+          .vmGlassControl().disabled(session.isBusy).accessibilityLabel("Hardware settings")
+      }
+      if configuration.guest == .windows11 {
+        Divider()
+        machineRow("Graphics", symbol: "display", detail: session.windowsGraphicsSummary) {
+          Button("Edit…", action: session.showGraphicsSettings)
+            .vmGlassControl().disabled(!session.canEditGraphicsSettings)
+            .accessibilityLabel("Graphics settings")
+            .accessibilityIdentifier("selected-vm-graphics-settings")
         }
-        LabeledContent("Networking") {
-          Text(configuration.network == .shared ? "Shared · experimental" : "Disconnected")
-        }.font(.callout)
-        LabeledContent("Installation image") {
-          Text(
-            configuration.installationMedia.map { URL(fileURLWithPath: $0).lastPathComponent }
-              ?? "Detached"
-          )
-          .lineLimit(1).truncationMode(.middle)
-          .help(configuration.installationMedia ?? "No installation image is attached")
-        }.font(.callout)
-        LabeledContent(
-          session.usesWindowsDriverDisc
-            ? "Windows driver disc · experimental" : "Tools image · experimental"
+        if let warning = session.graphicsPreferencesWarning {
+          Label(warning, systemImage: "exclamationmark.triangle").font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Divider()
+        machineRow(
+          "Secure Boot", symbol: "lock.shield", detail: session.windowsSecureBootSummary
         ) {
-          Text(
-            configuration.supportMedia.map { URL(fileURLWithPath: $0).lastPathComponent }
-              ?? "Detached"
-          )
-          .lineLimit(1).truncationMode(.middle)
-          .help(configuration.supportMedia ?? "No tools image is attached")
-        }.font(.callout)
-        if configuration.guest == .windows11 {
-          LabeledContent("Graphics") {
-            Text(session.windowsGraphicsSummary).fixedSize(horizontal: false, vertical: true)
-          }.font(.callout)
-          if session.windowsLaunchReadiness == .ready {
-            WindowsReadinessView(
-              readiness: session.windowsLaunchReadiness,
-              canRecheck: session.canRecheckWindowsReadiness,
-              recheck: session.recheckWindowsReadiness)
+          if session.windowsSecureBootStatus == .disabledCanEnable {
+            Button("Enable…", action: session.confirmEnableWindowsSecureBoot)
+              .vmGlassControl().disabled(!session.canEnableWindowsSecureBoot)
+              .accessibilityLabel("Enable UEFI Secure Boot")
+              .accessibilityIdentifier("selected-vm-enable-secure-boot")
+          } else if session.windowsSecureBootStatus == .enabled {
+            Label("Enforced", systemImage: "checkmark.shield.fill")
+              .font(.callout.weight(.medium))
+              .foregroundStyle(.secondary)
           }
         }
-        if session.usesWindowsDriverDisc, configuration.supportMedia != nil,
-          session.canStartSelected
-        {
-          Text(session.windowsDriverDiscGuidance).font(.callout).vmSupportingText()
+        if let notice = session.windowsSecureBootNotice {
+          Label(notice, systemImage: "checkmark.circle").font(.callout).vmSupportingText()
+            .fixedSize(horizontal: false, vertical: true)
         }
-      }.padding(.top, 12)
-    } label: {
-      Text("VM details").font(.callout.weight(.medium))
+      }
+      Divider()
+      machineRow(
+        "Networking", symbol: "network",
+        detail: configuration.network == .shared ? "Shared" : "Disconnected"
+      ) {
+        Button("Edit…", action: session.showNetworkSettings)
+          .vmGlassControl().disabled(!session.canEditNetworkSettings)
+          .accessibilityLabel("Networking settings, experimental")
+      }
+      Divider()
+      let diskSize = DiskCapacityDraft.capacityDescription(bytes: configuration.diskBytes)
+      machineRow(
+        "Storage", symbol: "externaldrive",
+        detail: "\(diskSize) virtual disk"
+      ) {
+        Button("Expand…", action: session.showDiskCapacitySettings)
+          .vmGlassControl().disabled(!session.canEditDiskCapacity)
+          .accessibilityLabel("Expand storage")
+      }
+      if let notice = session.diskCapacityNotice {
+        Label(notice, systemImage: "checkmark.circle").font(.callout).vmSupportingText()
+      }
+      if configuration.guest == .windows11 {
+        WindowsStorageGuideButton().vmGlassControl()
+      } else if session.diskCapacityNotice != nil {
+        Text("Extend the partition and file system inside Linux to use the added space.")
+          .font(.callout).vmSupportingText()
+      }
     }
   }
 
-  private func machineMetric(_ title: String, value: String) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(value).font(.title3.weight(.medium)).monospacedDigit()
-      Text(title).font(.caption).vmSupportingText()
-    }.accessibilityElement(children: .combine)
+  private func selectedMachineMedia(_ configuration: VMConfiguration) -> some View {
+    let toolsTitle = session.usesWindowsDriverDisc ? "Windows driver disc" : "Tools image"
+    return VMContentCard("Media") {
+      machineRow(
+        "Installation image", symbol: "opticaldisc",
+        detail: mediaName(configuration.installationMedia)
+      ) {
+        if configuration.installationMedia != nil {
+          Button("Detach installation image", systemImage: "eject") {
+            session.changeInstallationMedia(nil)
+          }
+          .labelStyle(.iconOnly).vmGlassControl().disabled(session.isBusy)
+          .help("Detach installation image")
+        }
+        Button(
+          configuration.installationMedia == nil ? "Attach…" : "Change…",
+          action: session.chooseInstallationMedia
+        )
+        .vmGlassControl().disabled(session.isBusy).accessibilityLabel(
+          "Choose an installation image")
+      }
+      Divider()
+      machineRow(toolsTitle, symbol: "shippingbox", detail: mediaName(configuration.supportMedia)) {
+        if configuration.supportMedia != nil {
+          Button("Detach \(toolsTitle.lowercased())", systemImage: "eject") {
+            session.changeSupportMedia(nil)
+          }
+          .labelStyle(.iconOnly).vmGlassControl().disabled(session.isBusy)
+          .help("Detach \(toolsTitle.lowercased())")
+        }
+        if session.usesWindowsDriverDisc {
+          WindowsGuestToolsButton().vmGlassControl()
+        } else {
+          Button(
+            configuration.supportMedia == nil ? "Attach…" : "Change…",
+            action: session.chooseSupportMedia
+          )
+          .vmGlassControl().disabled(session.isBusy)
+          .accessibilityLabel("Choose a tools image")
+        }
+      }
+      if session.usesWindowsDriverDisc, configuration.supportMedia != nil, session.canStartSelected
+      {
+        Text(session.windowsDriverDiscGuidance).font(.caption).vmSupportingText()
+      }
+    }
   }
+
+  private func mediaName(_ path: String?) -> String {
+    path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "None attached"
+  }
+
+  private func machineRow<Actions: View>(
+    _ title: String, symbol: String, detail: String, @ViewBuilder actions: () -> Actions
+  ) -> some View {
+    HStack(spacing: 10) {
+      Image(systemName: symbol).foregroundStyle(Color.accentColor).frame(width: 22)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(title).font(.callout.weight(.semibold))
+        Text(detail).font(.callout).vmSupportingText().lineLimit(2).truncationMode(.middle)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      actions()
+    }
+  }
+
 }
 
 /// Keep SwiftUI's delegate and native fullscreen behavior on hosts with a dismissal policy.

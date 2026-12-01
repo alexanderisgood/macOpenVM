@@ -1,0 +1,19 @@
+--- a/src/neptune/npt_shared.c
++++ b/src/neptune/npt_shared.c
+@@ -37,13 +37,15 @@
+ /* D3D11_BIND_SHADER_RESOURCE (d3d11.h); consumers sample the texture. */
+ #define NPT_D3D11_BIND_SHADER_RESOURCE 0x8u
+ 
+-/* DXGI_FORMAT -> enum virgl_formats, for the 8-bit RGBA/BGRA families
++/* DXGI_FORMAT -> enum virgl_formats for the RGBA/BGRA layouts
+  * that can back a presentable surface.  0 means "unmapped", which leaves
+  * the importer's own format in charge. */
+ static uint32_t
+ npt_shared_dxgi_to_virgl_format(uint32_t dxgi_format)
+ {
+    switch (dxgi_format) {
++   case 24: /* DXGI_FORMAT_R10G10B10A2_UNORM */
++      return VIRGL_FORMAT_R10G10B10A2_UNORM;
+    case 87: /* DXGI_FORMAT_B8G8R8A8_UNORM */
+       return VIRGL_FORMAT_B8G8R8A8_UNORM;
+    case 88: /* DXGI_FORMAT_B8G8R8X8_UNORM */

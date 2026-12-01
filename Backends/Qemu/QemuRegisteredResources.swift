@@ -46,9 +46,20 @@ public struct ReviewedQemu2DDisplay: Equatable, Sendable {
 /// Explicit Neptune/DXMT experiment. Stored VM metadata cannot enable this profile.
 public struct ReviewedQemuAcceleratedDisplay: Equatable, Sendable {
   /// PCI host-visible mapping capacity, not a reservation of physical GPU RAM.
-  public enum HostWindow: String, Sendable {
+  public enum HostWindow: String, CaseIterable, Codable, Sendable {
     case oneGiB = "1G"
+    case twoGiB = "2G"
     case fourGiB = "4G"
+    case eightGiB = "8G"
+
+    public var gibibytes: Int {
+      switch self {
+      case .oneGiB: 1
+      case .twoGiB: 2
+      case .fourGiB: 4
+      case .eightGiB: 8
+      }
+    }
   }
   /// Closed trial timings, selected by a reviewed caller rather than VM metadata.
   /// Advertising a timing does not prove the guest applied or delivered it.
@@ -104,6 +115,12 @@ public struct ReviewedQemuLaunchResources: Equatable, Sendable {
   public let qemuImports: [String]
   public let swtpmImports: [String]
   public let systemImports: Set<String>
+  /// A sealed app bundle can place the reviewed Mach-O images in one directory.
+  let coLocatedDirectory: URL?
+  private let bundledVulkanICD: URL?
+
+  var activeVulkanICD: URL? { acceleratedDisplay == nil ? nil : bundledVulkanICD }
+
   public init(
     creation: ReviewedQemuCreationResources, libraries: [ReviewedQemuLibrary],
     qemuImports: [String], swtpmImports: [String], systemImports: Set<String>,
@@ -115,7 +132,8 @@ public struct ReviewedQemuLaunchResources: Equatable, Sendable {
     renderServer: ReviewedQemuRenderServer? = nil,
     keyboardMap: ReviewedQemuResource? = nil, sharedFrameTransport: Bool = false,
     audioOutput: ReviewedQemuAudioOutput? = nil,
-    extraReadOnlyTools: ReviewedQemuCaptureTools? = nil
+    extraReadOnlyTools: ReviewedQemuCaptureTools? = nil, coLocatedDirectory: URL? = nil,
+    bundledVulkan: Bool = false
   ) throws {
     let selected = try runtimeQemu ?? creation.resource(.qemu)
     guard selected.role == .qemu, !supportsShared || runtimeQemu != nil else {
@@ -140,15 +158,16 @@ public struct ReviewedQemuLaunchResources: Equatable, Sendable {
         agentChannel == nil, displayEvaluation == nil
       else { throw registeredQemuFailure() }
     }
+    func validImport(_ path: String) -> Bool {
+      if coLocatedDirectory != nil, Self.loaderFileName(path) != nil { return true }
+      return path.hasPrefix("/")
+        && QemuCreationLocalPath.isValid(URL(fileURLWithPath: path), maximumBytes: 4096)
+    }
     if let renderServer {
       guard QemuCreationLocalPath.isValid(renderServer.url, maximumBytes: 4096),
         renderServer.byteCount > 0, renderServer.byteCount <= 134_217_728,
         registeredDigestShape(renderServer.sha256), renderServer.imports.count <= 64,
-        renderServer.imports.allSatisfy({
-          $0.hasPrefix("/")
-            && QemuCreationLocalPath.isValid(
-              URL(fileURLWithPath: $0), maximumBytes: 4096)
-        })
+        renderServer.imports.allSatisfy(validImport)
       else { throw registeredQemuFailure() }
     }
     let aliases = libraries.flatMap(\.importPaths)
@@ -157,16 +176,34 @@ public struct ReviewedQemuLaunchResources: Equatable, Sendable {
       Set(aliases).count == aliases.count, !systemImports.isEmpty, systemImports.count <= 32,
       systemImports.allSatisfy({ $0.hasPrefix("/usr/lib/") || $0.hasPrefix("/System/Library/") }),
       (aliases + qemuImports + swtpmImports + Array(systemImports)
-        + libraries.flatMap(\.dependencies)).allSatisfy({
-          $0.hasPrefix("/")
-            && QemuCreationLocalPath.isValid(URL(fileURLWithPath: $0), maximumBytes: 4096)
-        }),
+        + libraries.flatMap(\.dependencies)).allSatisfy(validImport),
       libraries.allSatisfy({
         QemuCreationLocalPath.isValid($0.url, maximumBytes: 4096) && $0.byteCount > 0
           && $0.byteCount <= 134_217_728 && registeredDigestShape($0.sha256)
           && !$0.importPaths.isEmpty && $0.dependencies.count <= 64
       })
     else { throw registeredQemuFailure() }
+    if let directory = coLocatedDirectory {
+      let images =
+        [selected.url, try creation.resource(.swtpm).url]
+        + libraries.map(\.url) + [renderServer?.url].compactMap { $0 }
+      guard QemuCreationLocalPath.isValid(directory, maximumBytes: 4096),
+        images.allSatisfy({ $0.deletingLastPathComponent().path == directory.path }),
+        libraries.allSatisfy({
+          $0.importPaths == ["@loader_path/" + $0.url.lastPathComponent]
+        })
+      else { throw registeredQemuFailure() }
+    }
+    if bundledVulkan {
+      guard let directory = coLocatedDirectory, runtimeQemu != nil,
+        !directory.path.contains(":"), renderServer?.url.lastPathComponent == "virgl_render_server",
+        BundledWindowsVulkan.libraryNames.union(["libvirglrenderer.1.dylib"]).isSubset(
+          of: libraries.map(\.url.lastPathComponent))
+      else { throw registeredQemuFailure() }
+      bundledVulkanICD = directory.appendingPathComponent(BundledWindowsVulkan.icdName)
+    } else {
+      bundledVulkanICD = nil
+    }
     self.creation = creation
     self.runtimeQemu = selected
     self.supportsShared = supportsShared
@@ -183,6 +220,22 @@ public struct ReviewedQemuLaunchResources: Equatable, Sendable {
     self.qemuImports = qemuImports
     self.swtpmImports = swtpmImports
     self.systemImports = systemImports
+    self.coLocatedDirectory = coLocatedDirectory
+  }
+
+  static func loaderFileName(_ path: String) -> String? {
+    let prefix = "@loader_path/"
+    guard path.hasPrefix(prefix) else { return nil }
+    let name = String(path.dropFirst(prefix.count))
+    return validFileName(name) ? name : nil
+  }
+
+  static func validFileName(_ name: String) -> Bool {
+    guard (1...96).contains(name.utf8.count), name.first != "." else { return false }
+    return name.utf8.allSatisfy {
+      (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+        || $0 == 45 || $0 == 46 || $0 == 95
+    }
   }
   /// The actual registered worker uses this pure reconstruction. Both reviewed
   /// discs and all loader fields survive selection of its live display devices.
@@ -205,7 +258,8 @@ public struct ReviewedQemuLaunchResources: Equatable, Sendable {
       agentChannel: agentChannel, displayEvaluation: displayEvaluation,
       acceleratedDisplay: acceleratedDisplay, renderServer: renderServer,
       keyboardMap: keyboardMap, sharedFrameTransport: sharedFrameTransport,
-      audioOutput: audioOutput, extraReadOnlyTools: extraReadOnlyTools)
+      audioOutput: audioOutput, extraReadOnlyTools: extraReadOnlyTools,
+      coLocatedDirectory: coLocatedDirectory, bundledVulkan: bundledVulkanICD != nil)
   }
 
   public func verify() throws {
@@ -215,64 +269,70 @@ public struct ReviewedQemuLaunchResources: Equatable, Sendable {
   }
   // The private package seam tests file/import admission without claiming signature or guest health.
   func verify(hostMajor: Int, signature: (URL, Bool) throws -> Void) throws {
-    guard hostMajor >= 27, HostResources.current.architecture == .arm64 else {
+    guard hostMajor >= creation.requiredHostMajorVersion,
+      HostResources.current.architecture == .arm64
+    else {
       throw registeredQemuFailure()
-    }
-    try supportImage?.verify()
-    try extraReadOnlyTools?.image.verify()
-    try creation.verifyResourceFiles()
-    if let keyboardMap { try QemuCreationResourceIO.verify(keyboardMap) }
-    if runtimeQemu != (try creation.resource(.qemu)) {
-      try QemuCreationResourceIO.verify(runtimeQemu)
     }
     let aliases = Dictionary(
       uniqueKeysWithValues: libraries.flatMap { library in
         library.importPaths.map { ($0, library.url.path) }
       })
-    let executableRows = [
-      (runtimeQemu, qemuImports, true),
-      (try creation.resource(.swtpm), swtpmImports, false),
-    ]
-    if let renderServer {
-      let bytes = try RegisteredQemuIO.reviewed(
-        renderServer.url, count: renderServer.byteCount, sha256: renderServer.sha256)
-      let facts = try RegisteredMachO.parse(bytes, executable: true, hostMajor: hostMajor)
-      guard facts == renderServer.imports else { throw registeredQemuFailure() }
-      try signature(renderServer.url, false)
-      try validateImports(facts, aliases: aliases)
+    var checked: [RegisteredQemuIO.CheckedFile] = []
+    if let bundledVulkanICD {
+      let inspected = try RegisteredQemuIO.inspect(
+        bundledVulkanICD, count: BundledWindowsVulkan.icdBytes,
+        sha256: BundledWindowsVulkan.icdSHA256, prefix: 0, executable: false)
+      checked.append(inspected.file)
     }
-    for (resource, imports, hypervisor) in executableRows {
-      let bytes = try RegisteredQemuIO.reviewed(
-        resource.url, count: resource.byteCount, sha256: resource.sha256)
-      let facts = try RegisteredMachO.parse(bytes, executable: true, hostMajor: hostMajor)
+    func verifyImage(
+      _ url: URL, count: UInt64, sha256: String, imports: [String],
+      executable: Bool, hypervisor: Bool = false
+    ) throws {
+      let inspected = try RegisteredQemuIO.inspect(
+        url, count: count, sha256: sha256, prefix: RegisteredMachO.maximumHeaderBytes,
+        executable: executable)
+      let facts = try RegisteredMachO.parse(
+        inspected.header, executable: executable, hostMajor: hostMajor,
+        coLocated: coLocatedDirectory != nil)
       guard facts == imports else { throw registeredQemuFailure() }
-      try signature(resource.url, hypervisor)
+      try signature(url, hypervisor)
       try validateImports(facts, aliases: aliases)
+      checked.append(inspected.file)
+    }
+    if let renderServer {
+      try verifyImage(
+        renderServer.url, count: renderServer.byteCount, sha256: renderServer.sha256,
+        imports: renderServer.imports, executable: true)
+    }
+    let swtpm = try creation.resource(.swtpm)
+    let executableRows = [(runtimeQemu, qemuImports, true), (swtpm, swtpmImports, false)]
+    for (resource, imports, hypervisor) in executableRows {
+      try verifyImage(
+        resource.url, count: resource.byteCount, sha256: resource.sha256,
+        imports: imports, executable: true, hypervisor: hypervisor)
     }
     for library in libraries {
-      let bytes = try RegisteredQemuIO.reviewed(
-        library.url, count: library.byteCount, sha256: library.sha256)
-      let facts = try RegisteredMachO.parse(bytes, executable: false, hostMajor: hostMajor)
-      guard facts == library.dependencies else { throw registeredQemuFailure() }
-      try signature(library.url, false)
-      try validateImports(facts, aliases: aliases)
+      try verifyImage(
+        library.url, count: library.byteCount, sha256: library.sha256,
+        imports: library.dependencies,
+        executable: false)
     }
-    // URL-based signature verification is a separate read. Recheck all pinned
-    // names/bytes afterwards so replacement at that observed boundary refuses.
-    // This does not eliminate a later same-user path-to-spawn race.
     try supportImage?.verify()
     try extraReadOnlyTools?.image.verify()
-    try creation.verifyResourceFiles()
+    for resource in creation.resources where resource != runtimeQemu && resource != swtpm {
+      try QemuCreationResourceIO.verify(resource)
+    }
     if let keyboardMap { try QemuCreationResourceIO.verify(keyboardMap) }
-    try QemuCreationResourceIO.verify(runtimeQemu)
+
+    // Security.framework opens path names independently. Confirm each hashed
+    // inode and its change/modify times after signature and dependency checks.
+    // The worker still repeats full verification at its launch boundaries.
+    for file in checked { try file.requireUnchanged() }
     if let renderServer {
-      _ = try RegisteredQemuIO.reviewed(
-        renderServer.url, count: renderServer.byteCount, sha256: renderServer.sha256)
       try validateImports(renderServer.imports, aliases: aliases)
     }
     for library in libraries {
-      _ = try RegisteredQemuIO.reviewed(
-        library.url, count: library.byteCount, sha256: library.sha256)
       try validateImports(library.dependencies, aliases: aliases)
     }
     try validateImports(qemuImports, aliases: aliases)
@@ -281,7 +341,13 @@ public struct ReviewedQemuLaunchResources: Equatable, Sendable {
   private func validateImports(_ paths: [String], aliases: [String: String]) throws {
     for path in paths {
       if systemImports.contains(path) { continue }
-      guard let expected = aliases[path], let resolved = realpath(path, nil) else {
+      let importPath: String
+      if let directory = coLocatedDirectory, let name = Self.loaderFileName(path) {
+        importPath = directory.appendingPathComponent(name).path
+      } else {
+        importPath = path
+      }
+      guard let expected = aliases[path], let resolved = realpath(importPath, nil) else {
         throw registeredQemuFailure()
       }
       defer { free(resolved) }
@@ -292,8 +358,13 @@ public struct ReviewedQemuLaunchResources: Equatable, Sendable {
 
 /// Bounded public Mach-O load-command inspection; it never loads or executes code.
 enum RegisteredMachO {
-  static func parse(_ data: Data, executable: Bool, hostMajor: Int) throws -> [String] {
-    let bytes = Array(data)
+  static let maximumHeaderBytes = 32 + 65_536
+
+  static func parse(
+    _ data: Data, executable: Bool, hostMajor: Int, coLocated: Bool = false
+  ) throws -> [String] {
+    // The only referenced bytes are the header and bounded load-command table.
+    let bytes = Array(data.prefix(maximumHeaderBytes))
     func u32(_ offset: Int) throws -> UInt32 {
       guard offset >= 0, offset <= bytes.count - 4 else { throw registeredQemuFailure() }
       return (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[offset + $1]) << (8 * $1) }
@@ -322,14 +393,17 @@ enum RegisteredMachO {
         guard minimum > 0, minimum >> 16 <= UInt32(hostMajor) else { throw registeredQemuFailure() }
         buildSeen = true
       }
-      if [UInt32(0xc), 0x18, 0x8000_0018, 0x1f, 0x8000_001f].contains(command) {
+      if coLocated && command == 0x8000_001c { throw registeredQemuFailure() }
+      if [UInt32(0xc), 0x18, 0x8000_0018, 0x1f, 0x8000_001f, 0x20, 0x8000_0023].contains(command) {
         guard length >= 24, imports.count < 64 else { throw registeredQemuFailure() }
         let relative = Int(try u32(offset + 8))
         guard relative >= 24, relative < length else { throw registeredQemuFailure() }
         let start = offset + relative
         guard let end = bytes[start..<offset + length].firstIndex(of: 0), end - start <= 4096,
-          let path = String(bytes: bytes[start..<end], encoding: .utf8), path.hasPrefix("/"),
-          QemuCreationLocalPath.isValid(URL(fileURLWithPath: path), maximumBytes: 4096)
+          let path = String(bytes: bytes[start..<end], encoding: .utf8),
+          (path.hasPrefix("/")
+            && QemuCreationLocalPath.isValid(URL(fileURLWithPath: path), maximumBytes: 4096))
+            || (coLocated && ReviewedQemuLaunchResources.loaderFileName(path) != nil)
         else { throw registeredQemuFailure() }
         imports.append(path)
       }

@@ -1,0 +1,35 @@
+--- a/src/vulkan/wsi/wsi_common_win32.cpp
++++ b/src/vulkan/wsi/wsi_common_win32.cpp
+@@ -735,6 +735,32 @@
+       return wsi_win32_queue_present_dxgi(chain, image, damage);
+ 
+    char *ptr = (char *)image->base.cpu_map;
++   const uint32_t pitch = image->base.row_pitches[0];
++   const uint32_t pitch_in_pixels = pitch / 4;
++   const VkFormat format = chain->base.image_info.create.format;
++
++   /* A 32-bit DIB can represent a padded row as extra columns. Copy only
++    * the swapchain's logical rectangle and keep color-managed DCs on the
++    * existing StretchBlt path. */
++   if (pitch % 4 == 0 && pitch_in_pixels >= chain->extent.width &&
++       (format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB) &&
++       SetICMMode(chain->chain_dc, ICM_QUERY) == ICM_OFF) {
++      const LONG width = chain->extent.width;
++      const LONG height = chain->extent.height;
++      BITMAPINFO info = {};
++      info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++      info.bmiHeader.biWidth = pitch_in_pixels;
++      info.bmiHeader.biHeight = -height;
++      info.bmiHeader.biPlanes = 1;
++      info.bmiHeader.biBitCount = 32;
++      info.bmiHeader.biCompression = BI_RGB;
++      if (StretchDIBits(chain->chain_dc, 0, 0, width, height, 0, 0, width, height,
++                        ptr, &info, DIB_RGB_COLORS, SRCCOPY) == height) {
++         image->state = WSI_IMAGE_IDLE;
++         return chain->status;
++      }
++   }
++
+    char *dptr = (char *)image->sw.ppvBits;
+ 
+    for (unsigned h = 0; h < chain->extent.height; h++) {

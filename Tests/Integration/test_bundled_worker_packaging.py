@@ -72,6 +72,12 @@ class BundledWorkerPackagingTests(unittest.TestCase):
             packaging.verify_worker_descriptor(self.worker, self.descriptor, self.identifier)
         self.assertEqual(json.loads(self.descriptor.read_bytes()), value)
 
+    def test_shared_app_allows_other_users_read_and_execute(self):
+        value = self.prepare()
+        self.worker.chmod(0o555)
+        self.descriptor.chmod(0o444)
+        self.assertEqual(packaging.verify_worker_descriptor(self.worker, self.descriptor, self.identifier), value)
+
     def test_descriptor_unknown_fields_wrong_identity_hash_types_or_duplicate_refuse(self):
         value = self.prepare()
         for mutation in ({'argv': ['unapproved']}, {'scope': 'different'}, {'identifier': 'other.worker'},

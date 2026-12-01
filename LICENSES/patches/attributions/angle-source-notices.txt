@@ -1,0 +1,6 @@
+
+angle:scripts/generate_entry_points.py
+# Copyright 2017 The ANGLE Project Authors. All rights reserved.
+
+angle:src/libEGL/libEGL_autogen.cpp
+// Copyright 2020 The ANGLE Project Authors. All rights reserved.

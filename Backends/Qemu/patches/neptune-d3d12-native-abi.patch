@@ -1,0 +1,210 @@
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -126,6 +126,7 @@
+    'neptune/npt_dispatch.c',
+    'neptune/npt_overrides_toplevel.c',
+    'neptune/npt_overrides_shared_handle.c',
++   'neptune/npt_overrides_d3d12_abi.c',
+    'neptune/npt_overrides_d3d12_device.c',
+    'neptune/npt_overrides_d3d12_fence.c',
+ ]
+--- a/src/neptune/npt_context.c
++++ b/src/neptune/npt_context.c
+@@ -150,6 +150,9 @@
+    d->id3d11device5_dispatch_overrides = &npt_id3d11device5_overrides;
+    d->id3d11fence_dispatch_overrides = &npt_id3d11fence_overrides;
+    d->id3d12device_dispatch_overrides = &npt_id3d12device_overrides;
++   d->id3d12heap_dispatch_overrides = &npt_id3d12heap_overrides;
++   d->id3d12resource_dispatch_overrides = &npt_id3d12resource_overrides;
++   d->id3d12descriptorheap_dispatch_overrides = &npt_id3d12descriptorheap_overrides;
+    d->id3d11devicecontext_dispatch_overrides = &npt_query_dc_overrides;
+    d->id3d11devicecontext4_dispatch_overrides = &npt_fence_dc4_overrides;
+    d->id3d12commandqueue_dispatch_overrides =
+--- a/src/neptune/npt_library.c
++++ b/src/neptune/npt_library.c
+@@ -301,6 +301,18 @@
+                .p = npt_library_sym(lib->d3d12_module,
+                                     "D3D12SerializeVersionedRootSignature")
+             }).f;
++#if defined(__APPLE__) && defined(__aarch64__)
++         /* DXMT's native C++ interfaces return aggregates by value. Test the
++          * D3D12 module because it can differ from the D3D11 umbrella. */
++         if (npt_library_embedder_sym_optional(lib->d3d12_module, "dxmt_",
++                                              DXN_SYM_NATIVE_ABI_VERSION)) {
++            if (!npt_library_check_abi(lib->d3d12_module, "dxmt_", "D3D12")) {
++               npt_library_fini(lib);
++               return false;
++            }
++            lib->d3d12_native_aggregate_returns = true;
++         }
++#endif
+ #ifndef __APPLE__
+          /* vkd3d-proton's embedder API.  Optional: NULL makes
+           * CREATE_HEAP_FROM_SHMEM fail cleanly and the guest stays on the
+--- a/src/neptune/npt_library.h
++++ b/src/neptune/npt_library.h
+@@ -75,6 +75,7 @@
+    PFN_CreateDXGIFactory1 pfn_CreateDXGIFactory1;
+ 
+    PFN_D3D12CreateDevice pfn_D3D12CreateDevice;
++   bool d3d12_native_aggregate_returns;
+ 
+    /* Darwin embedder event API, dlsym'd from the backend umbrella
+     * (d3dmetal exports dmn_event_*, dxmt exports dxmt_event_*).  NULL off
+--- a/src/neptune/npt_overrides.h
++++ b/src/neptune/npt_overrides.h
+@@ -41,4 +41,31 @@
+ extern struct npt_dispatch_id3d12fence_overrides
+    npt_id3d12fence_overrides;
+ 
++/* Native aggregate returns for the D3D12 interfaces exposed by DXMT. */
++extern struct npt_dispatch_id3d12heap_overrides npt_id3d12heap_overrides;
++extern struct npt_dispatch_id3d12resource_overrides npt_id3d12resource_overrides;
++extern struct npt_dispatch_id3d12descriptorheap_overrides npt_id3d12descriptorheap_overrides;
++
++D3D12_COMMAND_QUEUE_DESC
++npt_d3d12_queue_get_desc(struct npt_dispatch_context *ctx,
++                        struct npt_command_ID3D12CommandQueue_GetDesc *args,
++                        PFN_ID3D12CommandQueue_GetDesc original);
++
++LUID
++npt_d3d12_device_get_adapter_luid(struct npt_dispatch_context *ctx,
++                                struct npt_command_ID3D12Device_GetAdapterLuid *args,
++                                PFN_ID3D12Device_GetAdapterLuid original);
++
++D3D12_RESOURCE_ALLOCATION_INFO
++npt_d3d12_device_get_resource_allocation_info(
++   struct npt_dispatch_context *ctx,
++   struct npt_command_ID3D12Device_GetResourceAllocationInfo *args,
++   PFN_ID3D12Device_GetResourceAllocationInfo original);
++
++D3D12_HEAP_PROPERTIES
++npt_d3d12_device_get_custom_heap_properties(
++   struct npt_dispatch_context *ctx,
++   struct npt_command_ID3D12Device_GetCustomHeapProperties *args,
++   PFN_ID3D12Device_GetCustomHeapProperties original);
++
+ #endif /* NPT_OVERRIDES_H */
+--- a/src/neptune/npt_overrides_d3d12_device.c
++++ b/src/neptune/npt_overrides_d3d12_device.c
+@@ -108,4 +108,7 @@
+    .OpenSharedHandle = reject_ID3D12Device_OpenSharedHandle,
+    .OpenSharedHandleByName = reject_ID3D12Device_OpenSharedHandleByName,
+    .CheckFeatureSupport = npt_override_ID3D12Device_CheckFeatureSupport,
++   .GetAdapterLuid = npt_d3d12_device_get_adapter_luid,
++   .GetResourceAllocationInfo = npt_d3d12_device_get_resource_allocation_info,
++   .GetCustomHeapProperties = npt_d3d12_device_get_custom_heap_properties,
+ };
+--- a/src/neptune/npt_overrides_d3d12_fence.c
++++ b/src/neptune/npt_overrides_d3d12_fence.c
+@@ -86,6 +86,7 @@
+ struct npt_dispatch_id3d12commandqueue_overrides
+ npt_id3d12commandqueue_overrides = {
+    .Signal = npt_override_ID3D12CommandQueue_Signal,
++   .GetDesc = npt_d3d12_queue_get_desc,
+ };
+ 
+ struct npt_dispatch_id3d12fence_overrides npt_id3d12fence_overrides = {
+--- /dev/null
++++ b/src/neptune/npt_overrides_d3d12_abi.c
+@@ -0,0 +1,100 @@
++/* SPDX-License-Identifier: MIT */
++
++#include "npt_library.h"
++#include "npt_overrides.h"
++#include "npt_renderer.h"
++
++#include "neptune-protocol/npt_protocol_host_id3d12commandqueue.h"
++#include "neptune-protocol/npt_protocol_host_id3d12descriptorheap.h"
++#include "neptune-protocol/npt_protocol_host_id3d12device.h"
++#include "neptune-protocol/npt_protocol_host_id3d12heap.h"
++#include "neptune-protocol/npt_protocol_host_id3d12resource.h"
++
++static bool
++uses_native_returns(void)
++{
++   const struct npt_d3d_library *lib = npt_renderer_get_library();
++   return lib && lib->d3d12_native_aggregate_returns;
++}
++
++/* The generated dispatcher passes an explicit aggregate result pointer after
++ * self. Native C++ on arm64 uses registers or the platform's indirect result
++ * register, depending on the return type. The typed call lets the compiler
++ * choose while keeping the encoded reply identical. */
++#define NPT_AGGREGATE_GETTER(linkage, name, iface, method, result_type)          \
++   linkage result_type                                                        \
++   name(UNUSED struct npt_dispatch_context *ctx,                              \
++        struct npt_command_##iface##_##method *args,                          \
++        PFN_##iface##_##method original)                                      \
++   {                                                                          \
++      if (!uses_native_returns()) {                                           \
++         original(args->_self, &args->ret);                                    \
++         return args->ret;                                                     \
++      }                                                                        \
++      typedef result_type (NPT_STDMETHODCALLTYPE *native_call)(void *);        \
++      native_call call = NPT_COM_VTBL_FUNC(native_call,                         \
++         npt_com_vtable(args->_self), NPT_VTBL_##iface##_##method);              \
++      return call(args->_self);                                                \
++   }
++
++NPT_AGGREGATE_GETTER(, npt_d3d12_queue_get_desc, ID3D12CommandQueue, GetDesc,
++                     D3D12_COMMAND_QUEUE_DESC)
++NPT_AGGREGATE_GETTER(, npt_d3d12_device_get_adapter_luid, ID3D12Device, GetAdapterLuid, LUID)
++NPT_AGGREGATE_GETTER(static, heap_get_desc, ID3D12Heap, GetDesc, D3D12_HEAP_DESC)
++NPT_AGGREGATE_GETTER(static, resource_get_desc, ID3D12Resource, GetDesc, D3D12_RESOURCE_DESC)
++NPT_AGGREGATE_GETTER(static, descriptor_heap_get_desc, ID3D12DescriptorHeap, GetDesc,
++                     D3D12_DESCRIPTOR_HEAP_DESC)
++NPT_AGGREGATE_GETTER(static, descriptor_heap_get_cpu_start, ID3D12DescriptorHeap,
++                     GetCPUDescriptorHandleForHeapStart, D3D12_CPU_DESCRIPTOR_HANDLE)
++NPT_AGGREGATE_GETTER(static, descriptor_heap_get_gpu_start, ID3D12DescriptorHeap,
++                     GetGPUDescriptorHandleForHeapStart, D3D12_GPU_DESCRIPTOR_HANDLE)
++
++#undef NPT_AGGREGATE_GETTER
++
++D3D12_RESOURCE_ALLOCATION_INFO
++npt_d3d12_device_get_resource_allocation_info(
++   UNUSED struct npt_dispatch_context *ctx,
++   struct npt_command_ID3D12Device_GetResourceAllocationInfo *args,
++   PFN_ID3D12Device_GetResourceAllocationInfo original)
++{
++   if (!uses_native_returns()) {
++      original(args->_self, &args->ret, args->visibleMask, args->numResourceDescs,
++               args->pResourceDescs);
++      return args->ret;
++   }
++   typedef D3D12_RESOURCE_ALLOCATION_INFO (NPT_STDMETHODCALLTYPE *native_call)(
++      void *, UINT, UINT, const D3D12_RESOURCE_DESC *);
++   native_call call = NPT_COM_VTBL_FUNC(native_call, npt_com_vtable(args->_self),
++                                       NPT_VTBL_ID3D12Device_GetResourceAllocationInfo);
++   return call(args->_self, args->visibleMask, args->numResourceDescs, args->pResourceDescs);
++}
++
++D3D12_HEAP_PROPERTIES
++npt_d3d12_device_get_custom_heap_properties(
++   UNUSED struct npt_dispatch_context *ctx,
++   struct npt_command_ID3D12Device_GetCustomHeapProperties *args,
++   PFN_ID3D12Device_GetCustomHeapProperties original)
++{
++   if (!uses_native_returns()) {
++      original(args->_self, &args->ret, args->nodeMask, args->heapType);
++      return args->ret;
++   }
++   typedef D3D12_HEAP_PROPERTIES (NPT_STDMETHODCALLTYPE *native_call)(void *, UINT, D3D12_HEAP_TYPE);
++   native_call call = NPT_COM_VTBL_FUNC(native_call, npt_com_vtable(args->_self),
++                                       NPT_VTBL_ID3D12Device_GetCustomHeapProperties);
++   return call(args->_self, args->nodeMask, args->heapType);
++}
++
++struct npt_dispatch_id3d12heap_overrides npt_id3d12heap_overrides = {
++   .GetDesc = heap_get_desc,
++};
++
++struct npt_dispatch_id3d12resource_overrides npt_id3d12resource_overrides = {
++   .GetDesc = resource_get_desc,
++};
++
++struct npt_dispatch_id3d12descriptorheap_overrides npt_id3d12descriptorheap_overrides = {
++   .GetDesc = descriptor_heap_get_desc,
++   .GetCPUDescriptorHandleForHeapStart = descriptor_heap_get_cpu_start,
++   .GetGPUDescriptorHandleForHeapStart = descriptor_heap_get_gpu_start,
++};

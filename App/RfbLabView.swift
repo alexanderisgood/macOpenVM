@@ -92,6 +92,9 @@ struct RfbQualificationPresentation: Sendable {
   private var sharedDisabled = false
   private var preferredConsole = WindowsDisplayConsole.gpu
   private var sharedRecovery = SharedDisplayRecovery()
+  private var inputRefreshTask: Task<Void, Never>?
+  private var inputRefreshReceipt: (epoch: UUID, sequence: UInt64)?
+  private var earliestInputRefresh: ContinuousClock.Instant?
   private var consoleSelection = GuestDisplayConsoleSelection()
   private var sharedFrameInfo: (epoch: UUID, sequence: UInt64, size: PixelSize)?
   @Published private(set) var displayTimingMethod = "AppKit draw callbacks"
@@ -253,7 +256,8 @@ struct RfbQualificationPresentation: Sendable {
         expectedIdentity: RFBEndpointIdentity(
           parentDevice: admitted.parentDevice, parentInode: admitted.parentInode,
           socketDevice: admitted.socketDevice, socketInode: admitted.socketInode),
-        prefetchFrames: pipelineRfb, prefetchAfterHeader: pipelineRfb)
+        prefetchFrames: pipelineRfb, prefetchAfterHeader: pipelineRfb,
+        qemuDesktopResizeNotifications: registeredContext != nil)
       client = peer
       let epoch = peer.connectionEpoch
       try await peer.connect()
@@ -261,7 +265,6 @@ struct RfbQualificationPresentation: Sendable {
         await peer.close()
         return
       }
-      displayConnected = true
       if canSelectDisplayConsole && (canMatchMacResolution || preferredConsole == .firmware) {
         for symbol in preferredConsole.chord {
           try await peer.sendKey(keySym: symbol, down: true)
@@ -270,6 +273,11 @@ struct RfbQualificationPresentation: Sendable {
           try await peer.sendKey(keySym: symbol, down: false)
         }
       }
+      guard connectAttempt == attempt, client === peer, registeredLaunchIsCurrent else {
+        await peer.close()
+        return
+      }
+      displayConnected = true
       message = displayLabel
       receiver = Task { @MainActor [weak self, peer] in
         do {
@@ -305,7 +313,13 @@ struct RfbQualificationPresentation: Sendable {
       }
     } catch {
       guard connectAttempt == attempt else { return }
-      message = (error as? VMError)?.errorDescription ?? "The private display could not connect."
+      let failure =
+        (error as? VMError)?.errorDescription ?? "The private display could not connect."
+      if let client {
+        beginClosingDisplay(client, message: failure)
+      } else {
+        message = failure
+      }
     }
   }
 
@@ -375,10 +389,12 @@ struct RfbQualificationPresentation: Sendable {
   private func recoverSharedFrames(_ error: Error, peer: RFBClient) async -> Bool {
     guard client === peer, registeredLaunchIsCurrent else { return false }
     let replacementClosed =
-      (error as? RFBClientError) == .closed && sharedReplacementStream != nil
-      && sharedReplacementStream === sharedClient
+      ((error as? RFBClientError) == .closed
+        || (error as? SharedFrameMetalRenderer.Failure) == .closed)
+      && sharedReplacementStream != nil && sharedReplacementStream === sharedClient
     let transient =
       replacementClosed || (error as? RFBClientError) == .posix(ECONNRESET)
+      || (error as? RFBClientError) == .deadlineExceeded
       || (error as? SharedFrameMetalRenderer.Failure) == .geometry
     let now = ContinuousClock.now
     let recover =
@@ -419,7 +435,39 @@ struct RfbQualificationPresentation: Sendable {
     }
   }
 
+  /// Secure desktop changes can leave the last shared frame on screen even
+  /// though Windows has acted on input. Give a normal update time to arrive.
+  /// A quiet desktop without input and a stream that advances need no refresh.
+  func checkDisplayAfterInput(on peer: RFBClient) {
+    guard client === peer, let info = sharedFrameInfo, let stream = sharedClient,
+      !relativeMouse, !consoleSwitchPending, sharedReplacementStream == nil,
+      inputRefreshReceipt?.epoch != info.epoch || inputRefreshReceipt?.sequence != info.sequence
+    else { return }
+    inputRefreshTask?.cancel()
+    inputRefreshReceipt = (info.epoch, info.sequence)
+    let capture = capturePolicy.generation
+    let normalDeadline = ContinuousClock.now + .milliseconds(500)
+    let deadline = max(normalDeadline, earliestInputRefresh ?? normalDeadline)
+    inputRefreshTask = Task { @MainActor [weak self, weak stream, weak peer] in
+      do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+      guard let self, !Task.isCancelled else { return }
+      self.inputRefreshTask = nil
+      self.inputRefreshReceipt = nil
+      guard let stream, self.sharedClient === stream, let peer, self.client === peer,
+        self.registeredLaunchIsCurrent, self.capturePolicy.generation == capture,
+        !self.consoleSwitchPending, !self.relativeMouse, self.sharedReplacementStream == nil,
+        self.sharedFrameInfo?.epoch == info.epoch, self.sharedFrameInfo?.sequence == info.sequence
+      else { return }
+      self.earliestInputRefresh = .now + .seconds(2)
+      self.sharedRecovery.requestFullRaster(at: .now)
+      self.stopSharedFrames()
+    }
+  }
+
   @discardableResult private func stopSharedFrames() -> Task<Void, Never>? {
+    inputRefreshTask?.cancel()
+    inputRefreshTask = nil
+    inputRefreshReceipt = nil
     invalidateDisplayTiming()
     let old = sharedClient
     let target = sharedTarget
@@ -1417,7 +1465,16 @@ struct RfbQualificationPresentation: Sendable {
           generation, captured: self.captured,
           foreground: self.inputForeground)
       else { return }
-      do { try await client.sendKey(keySym: symbol, down: down) } catch {
+      do {
+        try await client.sendKey(keySym: symbol, down: down)
+        // Activation/dismissal on the Windows desktop. Typematic and ordinary
+        // text entry need no additional frame requests.
+        if down, self.capturePolicy.generation == generation,
+          symbol == 0xff0d || symbol == 0xff1b || symbol == 0x20
+        {
+          self.checkDisplayAfterInput(on: client)
+        }
+      } catch {
         guard self.client === client else { return }
         self.beginClosingDisplay(
           client, message: "Test keyboard input could not be sent. Reconnect its display.")
@@ -1517,6 +1574,9 @@ struct RfbQualificationPresentation: Sendable {
       do {
         try await client.sendPointer(
           x: sample.point.x, y: sample.point.y, buttons: sample.buttons, frameSize: sample.pixels)
+        if batch.isButtonEdge, sample.buttons == 0, self.capturePolicy.generation == generation {
+          self.checkDisplayAfterInput(on: client)
+        }
       } catch {
         guard self.client === client else { return }
         if self.repairMouseMode(error) { return }
@@ -2035,19 +2095,32 @@ private struct RfbGuestSurface: NSViewRepresentable {
   override var acceptsFirstResponder: Bool { true }
   override var isFlipped: Bool { true }
 
+  private struct ActiveSpaceCacheKey: Equatable {
+    let windowID: ObjectIdentifier
+    let visible: Bool
+    let miniaturized: Bool
+    let occlusionVisible: Bool
+    let fullscreen: Bool
+    let keyWindow: Bool
+    let applicationActive: Bool
+  }
+
   private var timingCapture: GuestFrameTimingCapture?
   private var sharedRenderer: SharedFrameMetalRenderer?
   private var sharedSurface: SharedFrameMetalSurface?
   private var sharedPresentation = false
   private var sharedRenderToken = UUID()
   private var presentationSettings = GuestPresentationSettings()
+  private var cachedActiveSpaceKey: ActiveSpaceCacheKey?
+  private var cachedWindowOnActiveSpace = false
 
-  private func guestViewport(_ pixels: PixelSize) -> GuestViewport? {
+  private func guestViewport(_ pixels: PixelSize, backingBounds: CGRect? = nil) -> GuestViewport? {
     if presentationSettings.scaling == .fit {
       return try? GuestViewport(viewBounds: bounds, guestPixels: pixels)
     }
     return try? GuestViewport(
-      viewBounds: bounds, guestPixels: pixels, backingBounds: convertToBacking(bounds),
+      viewBounds: bounds, guestPixels: pixels,
+      backingBounds: backingBounds ?? convertToBacking(bounds),
       scaling: presentationSettings.scaling)
   }
 
@@ -2063,9 +2136,14 @@ private struct RfbGuestSurface: NSViewRepresentable {
   }
 
   func presentShared(_ frame: SharedFrame) async throws {
-    guard epoch == frame.connectionEpoch, pixels == frame.size, window != nil,
-      let viewport = guestViewport(frame.size)
-    else { throw SharedFrameMetalRenderer.Failure.geometry }
+    guard epoch == frame.connectionEpoch, pixels == frame.size, window != nil else {
+      throw SharedFrameMetalRenderer.Failure.geometry
+    }
+    let backing = convertToBacking(bounds)
+    guard let viewport = guestViewport(frame.size, backingBounds: backing) else {
+      throw SharedFrameMetalRenderer.Failure.geometry
+    }
+    let presentationVisible = sharedPresentationVisible
     let renderer: SharedFrameMetalRenderer
     if let current = sharedRenderer {
       renderer = current
@@ -2073,7 +2151,7 @@ private struct RfbGuestSurface: NSViewRepresentable {
       let token = UUID()
       sharedRenderToken = token
       renderer = try SharedFrameMetalRenderer(
-        presentationActive: sharedPresentationVisible,
+        presentationActive: presentationVisible,
         onDraw: {
           [weak self] value in
           Task { @MainActor [weak self] in
@@ -2105,13 +2183,13 @@ private struct RfbGuestSurface: NSViewRepresentable {
       sharedSurface = surface
       addSubview(surface)
     }
-    let backing = updateSharedLayerGeometry(renderer)
+    _ = updateSharedLayerGeometry(renderer, backing: backing)
     sharedPresentation = true
     let area = viewport.fittedBackingRect ?? convertToBacking(viewport.fittedRect)
     try await renderer.present(
       frame, drawableSize: backing.size,
       viewport: area.offsetBy(dx: -backing.minX, dy: -backing.minY),
-      presentationActive: sharedPresentationVisible)
+      presentationActive: presentationVisible)
   }
 
   private func updateSharedDrawFeedback() {
@@ -2207,8 +2285,10 @@ private struct RfbGuestSurface: NSViewRepresentable {
   /// Keep Core Animation mutations on the view's run loop. The GPU queues
   /// consume numeric geometry; they must not leave implicit layer transactions
   /// pending on dispatch worker threads that have no run loop.
-  private func updateSharedLayerGeometry(_ renderer: SharedFrameMetalRenderer) -> CGRect {
-    let backing = convertToBacking(bounds)
+  private func updateSharedLayerGeometry(
+    _ renderer: SharedFrameMetalRenderer, backing: CGRect? = nil
+  ) -> CGRect {
+    let backing = backing ?? convertToBacking(bounds)
     let pixels = CGSize(width: backing.width.rounded(.up), height: backing.height.rounded(.up))
     let scale = window?.backingScaleFactor ?? 1
     // Read actual view/layer values on every receipt: backing, bounds origins,
@@ -2228,12 +2308,33 @@ private struct RfbGuestSurface: NSViewRepresentable {
 
   private var sharedPresentationVisible: Bool {
     guard let window else { return false }
+    let visible = window.isVisible
+    let miniaturized = window.isMiniaturized
+    guard visible, !miniaturized else { return false }
+    let occlusionVisible = window.occlusionState.contains(.visible)
+    let fullscreen = window.styleMask.contains(.fullScreen)
+    let keyWindow = window.isKeyWindow
+    let applicationActive = NSApp.isActive
+    guard occlusionVisible || (fullscreen && keyWindow && applicationActive) else { return false }
+    // `window.isOnActiveSpace` performs a WindowServer IPC (~60 us). Cache it
+    // across frames while window identity and fast AppKit properties are stable;
+    // activeSpaceDidChangeNotification and window/focus observers invalidate it.
+    let key = ActiveSpaceCacheKey(
+      windowID: ObjectIdentifier(window), visible: visible, miniaturized: miniaturized,
+      occlusionVisible: occlusionVisible, fullscreen: fullscreen, keyWindow: keyWindow,
+      applicationActive: applicationActive)
+    let onActiveSpace: Bool
+    if cachedActiveSpaceKey == key {
+      onActiveSpace = cachedWindowOnActiveSpace
+    } else {
+      onActiveSpace = window.isOnActiveSpace
+      cachedActiveSpaceKey = key
+      cachedWindowOnActiveSpace = onActiveSpace
+    }
     return SharedPresentationVisibility.shouldPresent(
-      visible: window.isVisible, miniaturized: window.isMiniaturized,
-      onActiveSpace: window.isOnActiveSpace,
-      occlusionVisible: window.occlusionState.contains(.visible),
-      fullscreen: window.styleMask.contains(.fullScreen), keyWindow: window.isKeyWindow,
-      applicationActive: NSApp.isActive)
+      visible: visible, miniaturized: miniaturized, onActiveSpace: onActiveSpace,
+      occlusionVisible: occlusionVisible, fullscreen: fullscreen, keyWindow: keyWindow,
+      applicationActive: applicationActive)
   }
 
   private func invalidateTimingForPresentationChange() {
@@ -2242,8 +2343,10 @@ private struct RfbGuestSurface: NSViewRepresentable {
   }
 
   fileprivate func refreshSharedPresentationVisibility() {
-    if !sharedPresentationVisible { invalidateTimingForPresentationChange() }
-    sharedRenderer?.setPresentationActive(sharedPresentationVisible)
+    cachedActiveSpaceKey = nil
+    let active = sharedPresentationVisible
+    if !active { invalidateTimingForPresentationChange() }
+    sharedRenderer?.setPresentationActive(active)
   }
 
   func update(frame: RFBFrame?) {
@@ -2268,7 +2371,7 @@ private struct RfbGuestSurface: NSViewRepresentable {
         bitsPerPixel: 32, bytesPerRow: frame.size.width * 4, space: color,
         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
           .union(.byteOrder32Big),
-        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     else { return }
     epoch = frame.connectionEpoch
     sequence = frame.sequence
@@ -2390,7 +2493,10 @@ private struct RfbGuestSurface: NSViewRepresentable {
     guard let image, let pixels,
       let viewport = guestViewport(pixels)
     else { return }
-    NSGraphicsContext.current?.imageInterpolation = .none
+    let area = viewport.fittedBackingRect ?? convertToBacking(viewport.fittedRect)
+    let aligned = GuestPresentationSettings.hasAlignedWholePixels(
+      source: CGSize(width: pixels.width, height: pixels.height), viewport: area)
+    NSGraphicsContext.current?.imageInterpolation = aligned ? .none : .low
     image.draw(
       in: viewport.fittedRect, from: .zero, operation: .copy, fraction: 1, respectFlipped: true,
       hints: nil)
@@ -2457,6 +2563,7 @@ private struct RfbGuestSurface: NSViewRepresentable {
     }
   }
   override func viewWillMove(toWindow newWindow: NSWindow?) {
+    cachedActiveSpaceKey = nil
     if let window, newWindow !== window {
       invalidateTimingForPresentationChange()
       onSuspend?()
@@ -2488,15 +2595,19 @@ private struct RfbGuestSurface: NSViewRepresentable {
           self.onPresentationFocusChanged?()
         }
       }
-      fullscreenObservers.append(
-        NotificationCenter.default.addObserver(
-          forName: NSWindow.didChangeOcclusionStateNotification, object: newWindow, queue: .main
-        ) { [weak self, weak newWindow] _ in
-          MainActor.assumeIsolated {
-            guard let self, let newWindow, self.window === newWindow else { return }
-            self.refreshSharedPresentationVisibility()
-          }
-        })
+      for name in [
+        NSWindow.didChangeOcclusionStateNotification, NSWindow.didChangeScreenNotification,
+      ] {
+        fullscreenObservers.append(
+          NotificationCenter.default.addObserver(
+            forName: name, object: newWindow, queue: .main
+          ) { [weak self, weak newWindow] _ in
+            MainActor.assumeIsolated {
+              guard let self, let newWindow, self.window === newWindow else { return }
+              self.refreshSharedPresentationVisibility()
+            }
+          })
+      }
       for (name, tracking) in [
         (NSMenu.didBeginTrackingNotification, true), (NSMenu.didEndTrackingNotification, false),
       ] {

@@ -1,0 +1,104 @@
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -2868,6 +2868,18 @@
+ 
+     if (NumRTVs != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL && NumRTVs > D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT)
+       return;
++
++    const auto &outputs = state_.OutputMerger;
++    if (!NumUAVs && outputs.MinUAVBinding == D3D11_1_UAV_SLOT_COUNT && !outputs.MaxUAVBinding &&
++        NumRTVs == outputs.NumRTVs && outputs.DSV.ptr() == pDepthStencilView) {
++      // The current views already passed validation. A previous UAV range
++      // must still go through the normal unbind path.
++      bool same_views = !NumRTVs || ppRenderTargetViews;
++      for (unsigned i = 0; same_views && i < NumRTVs; ++i)
++        same_views = outputs.RTVs[i].ptr() == ppRenderTargetViews[i];
++      if (same_views)
++        return;
++    }
+     if (!ValidateMultiOutput(NumRTVs, ppRenderTargetViews, NumUAVs, ppUnorderedAccessViews))
+       return;
+ 
+@@ -3317,6 +3329,25 @@
+     return aligned;
+   }
+ 
++  struct ShaderBindingChanges {
++    bool constants;
++    bool resources;
++  };
++
++  template <PipelineStage stage>
++  force_inline ShaderBindingChanges
++  dirtyShaderBindings() const {
++    const auto &shader = state_.ShaderStages[stage];
++    const auto *reflection = shader.Reflection;
++    if (!reflection)
++      return {};
++    return {
++        shader.ConstantBuffers.any_dirty_masked(reflection->ConstantBufferSlotMask),
++        shader.Samplers.any_dirty_masked(reflection->SamplerSlotMask) ||
++            shader.SRVs.any_dirty_masked(reflection->SRVSlotMaskHi, reflection->SRVSlotMaskLo),
++    };
++  }
++
+   template <PipelineStage stage, PipelineKind kind>
+   void
+   UploadShaderStageResourceBinding() {
+@@ -3329,11 +3360,9 @@
+ 
+     auto managed_shader = ShaderStage.Managed;
+ 
+-    bool dirty_cbuffer = ShaderStage.ConstantBuffers.any_dirty_masked(reflection->ConstantBufferSlotMask);
+-    bool dirty_sampler = ShaderStage.Samplers.any_dirty_masked(reflection->SamplerSlotMask);
+-    bool dirty_srv = ShaderStage.SRVs.any_dirty_masked(reflection->SRVSlotMaskHi, reflection->SRVSlotMaskLo);
++    auto [dirty_cbuffer, dirty_resources] = dirtyShaderBindings<stage>();
+     bool uav_bound = UAVBindingSet.any_bound_masked(reflection->UAVSlotMask);
+-    if (!dirty_cbuffer && !dirty_sampler && !dirty_srv && !uav_bound)
++    if (!dirty_cbuffer && !dirty_resources && !uav_bound)
+       return;
+ 
+     if (reflection->NumConstantBuffers && dirty_cbuffer) {
+@@ -3345,7 +3374,7 @@
+       ShaderStage.ConstantBuffers.clear_dirty();
+     }
+ 
+-    if (reflection->NumArguments && (dirty_sampler || dirty_srv || uav_bound)) {
++    if (reflection->NumArguments && (dirty_resources || uav_bound)) {
+       auto ArgumentTableQwords = reflection->ArgumentTableQwords;
+       auto offset = PreAllocateArgumentBuffer(ArgumentTableQwords << 3, 32);
+       EmitST([=, arg = managed_shader->arguments_info()](ArgumentEncodingContext &enc) {
+@@ -5254,13 +5283,31 @@
+   }
+ 
+   template <bool IndexedDraw>
+-  DrawCallStatus
++  force_inline DrawCallStatus
+   PreDraw() {
+-    DrawCallStatus status;
+     if constexpr (IndexedDraw) {
+       if (!state_.InputAssembler.IndexBuffer)
+         return DrawCallStatus::Invalid;
+     }
++
++    // A ready ordinary pipeline can reuse its previous state and argument
++    // tables. A UAV draw still needs per-draw access tracking.
++    const auto &ia = state_.InputAssembler;
++    if (cmdbuf_state == CommandBufferState::RenderPipelineReady && dirty_state.isClear() &&
++        !state_.ShaderStages[PipelineStage::Hull].Shader && !state_.ShaderStages[PipelineStage::Geometry].Shader &&
++        !state_.OutputMerger.UAVs.any_bound() && !ia.VertexBuffers.any_dirty_masked(uint64_t(ia.InputSlotMask))) {
++      const auto vertex = dirtyShaderBindings<PipelineStage::Vertex>();
++      const auto pixel = dirtyShaderBindings<PipelineStage::Pixel>();
++      if (!(vertex.constants || vertex.resources || pixel.constants || pixel.resources))
++        return DrawCallStatus::Ordinary;
++    }
++    return PrepareDrawState<IndexedDraw>();
++  }
++
++  template <bool IndexedDraw>
++  DrawCallStatus
++  PrepareDrawState() {
++    DrawCallStatus status;
+     if (status = FinalizeCurrentRenderPipeline<IndexedDraw>(); status == DrawCallStatus::Invalid) {
+       return status;
+     }

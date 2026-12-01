@@ -1,0 +1,16 @@
+--- a/src/venus/vkr_library.c
++++ b/src/venus/vkr_library.c
+@@ -43,11 +43,8 @@ vkr_library_load(struct vulkan_library *lib)
+       return true;
+ 
+ #ifdef __APPLE__
+-   lib->handle = dlopen("libvulkan.dylib", RTLD_NOW | RTLD_LOCAL);
+-   if (lib->handle == NULL)
+-      lib->handle = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
+-   if (lib->handle == NULL)
+-      lib->handle = dlopen("libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);
++   /* The bundle installs its Vulkan loader beside the render process. */
++   lib->handle = dlopen("@loader_path/libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
+ #else
+    lib->handle = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (lib->handle == NULL)

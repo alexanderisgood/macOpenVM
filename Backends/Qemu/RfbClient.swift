@@ -55,13 +55,15 @@ public actor RFBClient {
 
   public init(
     socketURL: URL, expectedIdentity: RFBEndpointIdentity? = nil, timeout: Duration = .seconds(3),
-    prefetchFrames: Bool = false, prefetchAfterHeader: Bool = false
+    prefetchFrames: Bool = false, prefetchAfterHeader: Bool = false,
+    qemuDesktopResizeNotifications: Bool = false
   ) {
     let epoch = UUID()
     connectionEpoch = epoch
     transport = RfbTransport(
       socketURL: socketURL, expectedIdentity: expectedIdentity, timeout: timeout, epoch: epoch,
-      prefetchFrames: prefetchFrames, prefetchAfterHeader: prefetchAfterHeader)
+      prefetchFrames: prefetchFrames, prefetchAfterHeader: prefetchAfterHeader,
+      qemuDesktopResizeNotifications: qemuDesktopResizeNotifications)
     self.timeout = timeout
   }
 

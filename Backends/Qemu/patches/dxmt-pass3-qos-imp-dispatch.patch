@@ -1,0 +1,384 @@
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -945,13 +945,62 @@
+   }
+   return STATUS_SUCCESS;
+ }
++
++typedef void (*imp_compute_set_pso_t)(id, SEL, id<MTLComputePipelineState>);
++typedef void (*imp_compute_set_buf_t)(id, SEL, id<MTLBuffer>, NSUInteger, NSUInteger);
++typedef void (*imp_compute_set_bufs_t)(id, SEL, const id<MTLBuffer> *, const NSUInteger *, NSRange);
++typedef void (*imp_compute_set_buf_off_t)(id, SEL, NSUInteger, NSUInteger);
++typedef void (*imp_compute_use_res_t)(id, SEL, id<MTLResource>, MTLResourceUsage);
++typedef void (*imp_compute_use_ress_t)(id, SEL, const id<MTLResource> *, NSUInteger, MTLResourceUsage);
++typedef void (*imp_compute_dispatch_t)(id, SEL, MTLSize, MTLSize);
+ 
++struct compute_encoder_imps {
++  Class cls;
++  imp_compute_set_pso_t set_pso;
++  imp_compute_set_buf_t set_buf;
++  imp_compute_set_bufs_t set_bufs;
++  imp_compute_set_buf_off_t set_buf_off;
++  imp_compute_use_res_t use_res;
++  imp_compute_use_ress_t use_ress;
++  imp_compute_dispatch_t dispatch_tg;
++  imp_compute_dispatch_t dispatch_threads;
++};
++
++static _Thread_local struct compute_encoder_imps tls_compute_imps = {0};
++
++static inline const struct compute_encoder_imps *
++get_compute_encoder_imps(id<MTLComputeCommandEncoder> encoder) {
++  Class cls = object_getClass(encoder);
++  if (__builtin_expect(cls != tls_compute_imps.cls, 0)) {
++    tls_compute_imps.cls = cls;
++    tls_compute_imps.set_pso =
++        (imp_compute_set_pso_t)class_getMethodImplementation(cls, @selector(setComputePipelineState:));
++    tls_compute_imps.set_buf =
++        (imp_compute_set_buf_t)class_getMethodImplementation(cls, @selector(setBuffer:offset:atIndex:));
++    tls_compute_imps.set_bufs =
++        (imp_compute_set_bufs_t)class_getMethodImplementation(cls, @selector(setBuffers:offsets:withRange:));
++    tls_compute_imps.set_buf_off =
++        (imp_compute_set_buf_off_t)class_getMethodImplementation(cls, @selector(setBufferOffset:atIndex:));
++    tls_compute_imps.use_res =
++        (imp_compute_use_res_t)class_getMethodImplementation(cls, @selector(useResource:usage:));
++    tls_compute_imps.use_ress =
++        (imp_compute_use_ress_t)class_getMethodImplementation(cls, @selector(useResources:count:usage:));
++    tls_compute_imps.dispatch_tg =
++        (imp_compute_dispatch_t)class_getMethodImplementation(cls, @selector(dispatchThreadgroups:threadsPerThreadgroup:));
++    tls_compute_imps.dispatch_threads =
++        (imp_compute_dispatch_t)class_getMethodImplementation(cls, @selector(dispatchThreads:threadsPerThreadgroup:));
++  }
++  return &tls_compute_imps;
++}
++
+ static NTSTATUS
+ _MTLComputeCommandEncoder_encodeCommands(void *obj) {
+   struct unixcall_generic_obj_cmd_noret *params = obj;
+   const struct wmtcmd_base *next = params->cmd_head.ptr;
+   id<MTLComputeCommandEncoder> encoder = (id<MTLComputeCommandEncoder>)params->encoder;
++  const struct compute_encoder_imps *imps = get_compute_encoder_imps(encoder);
+   MTLSize threadgroup_size = {0, 0, 0};
++  obj_handle_t cur_pso = 0;
+   while (next) {
+     switch ((enum WMTComputeCommandType)next->type) {
+     default:
+@@ -959,14 +1008,18 @@
+       break;
+     case WMTComputeCommandDispatch: {
+       struct wmtcmd_compute_dispatch *body = (struct wmtcmd_compute_dispatch *)next;
+-      [encoder dispatchThreadgroups:MTLSizeMake(body->size.width, body->size.height, body->size.depth)
+-              threadsPerThreadgroup:threadgroup_size];
++      imps->dispatch_tg(
++          encoder, @selector(dispatchThreadgroups:threadsPerThreadgroup:),
++          MTLSizeMake(body->size.width, body->size.height, body->size.depth), threadgroup_size
++      );
+       break;
+     }
+     case WMTComputeCommandDispatchThreads: {
+       struct wmtcmd_compute_dispatch *body = (struct wmtcmd_compute_dispatch *)next;
+-      [encoder dispatchThreads:MTLSizeMake(body->size.width, body->size.height, body->size.depth)
+-          threadsPerThreadgroup:threadgroup_size];
++      imps->dispatch_threads(
++          encoder, @selector(dispatchThreads:threadsPerThreadgroup:),
++          MTLSizeMake(body->size.width, body->size.height, body->size.depth), threadgroup_size
++      );
+       break;
+     }
+     case WMTComputeCommandDispatchIndirect: {
+@@ -978,7 +1031,10 @@
+     }
+     case WMTComputeCommandSetPSO: {
+       struct wmtcmd_compute_setpso *body = (struct wmtcmd_compute_setpso *)next;
+-      [encoder setComputePipelineState:(id<MTLComputePipelineState>)body->pso];
++      if (body->pso != cur_pso) {
++        imps->set_pso(encoder, @selector(setComputePipelineState:), (id<MTLComputePipelineState>)body->pso);
++        cur_pso = body->pso;
++      }
+       threadgroup_size.width = body->threadgroup_size.width;
+       threadgroup_size.height = body->threadgroup_size.height;
+       threadgroup_size.depth = body->threadgroup_size.depth;
+@@ -1005,15 +1061,15 @@
+           buffers[count] = (id<MTLBuffer>)body->buffer;
+           offsets[count++] = body->offset;
+         }
+-        [encoder setBuffers:buffers offsets:offsets withRange:NSMakeRange(start, count)];
++        imps->set_bufs(encoder, @selector(setBuffers:offsets:withRange:), buffers, offsets, NSMakeRange(start, count));
+       } else {
+-        [encoder setBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];
++        imps->set_buf(encoder, @selector(setBuffer:offset:atIndex:), (id<MTLBuffer>)body->buffer, body->offset, body->index);
+       }
+       break;
+     }
+     case WMTComputeCommandSetBufferOffset: {
+       struct wmtcmd_compute_setbufferoffset *body = (struct wmtcmd_compute_setbufferoffset *)next;
+-      [encoder setBufferOffset:body->offset atIndex:body->index];
++      imps->set_buf_off(encoder, @selector(setBufferOffset:atIndex:), body->offset, body->index);
+       break;
+     }
+     case WMTComputeCommandUseResource: {
+@@ -1033,9 +1089,9 @@
+           next = cand;
+           resources[count++] = (id<MTLResource>)((struct wmtcmd_compute_useresource *)next)->resource;
+         }
+-        [encoder useResources:resources count:count usage:usage];
++        imps->use_ress(encoder, @selector(useResources:count:usage:), resources, count, usage);
+       } else {
+-        [encoder useResource:(id<MTLResource>)body->resource usage:(MTLResourceUsage)body->usage];
++        imps->use_res(encoder, @selector(useResource:usage:), (id<MTLResource>)body->resource, (MTLResourceUsage)body->usage);
+       }
+       break;
+     }
+@@ -1071,11 +1127,89 @@
+   return STATUS_SUCCESS;
+ }
+ 
++typedef void (*imp_render_use_res_t)(id, SEL, id<MTLResource>, MTLResourceUsage, MTLRenderStages);
++typedef void (*imp_render_use_ress_t)(id, SEL, const id<MTLResource> *, NSUInteger, MTLResourceUsage, MTLRenderStages);
++typedef void (*imp_render_set_buf_t)(id, SEL, id<MTLBuffer>, NSUInteger, NSUInteger);
++typedef void (*imp_render_set_bufs_t)(id, SEL, const id<MTLBuffer> *, const NSUInteger *, NSRange);
++typedef void (*imp_render_set_buf_off_t)(id, SEL, NSUInteger, NSUInteger);
++typedef void (*imp_render_set_pso_t)(id, SEL, id<MTLRenderPipelineState>);
++typedef void (*imp_render_set_dsso_t)(id, SEL, id<MTLDepthStencilState>);
++typedef void (*imp_render_set_stencil_t)(id, SEL, uint32_t);
++typedef void (*imp_render_set_vps_t)(id, SEL, const MTLViewport *, NSUInteger);
++typedef void (*imp_render_set_scissors_t)(id, SEL, const MTLScissorRect *, NSUInteger);
++typedef void (*imp_render_draw_t)(id, SEL, MTLPrimitiveType, NSUInteger, NSUInteger, NSUInteger, NSUInteger);
++typedef void (*imp_render_draw_idx_t)(
++    id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType, id<MTLBuffer>, NSUInteger, NSUInteger, NSInteger, NSUInteger
++);
++
++struct render_encoder_imps {
++  Class cls;
++  imp_render_use_res_t use_res;
++  imp_render_use_ress_t use_ress;
++  imp_render_set_buf_t set_vbuf;
++  imp_render_set_bufs_t set_vbufs;
++  imp_render_set_buf_off_t set_vbuf_off;
++  imp_render_set_buf_t set_fbuf;
++  imp_render_set_bufs_t set_fbufs;
++  imp_render_set_buf_off_t set_fbuf_off;
++  imp_render_set_pso_t set_pso;
++  imp_render_set_dsso_t set_dsso;
++  imp_render_set_stencil_t set_stencil;
++  imp_render_set_vps_t set_vps;
++  imp_render_set_scissors_t set_scissors;
++  imp_render_draw_t draw;
++  imp_render_draw_idx_t draw_idx;
++};
++
++static _Thread_local struct render_encoder_imps tls_render_imps = {0};
++
++static inline const struct render_encoder_imps *
++get_render_encoder_imps(id<MTLRenderCommandEncoder> encoder) {
++  Class cls = object_getClass(encoder);
++  if (__builtin_expect(cls != tls_render_imps.cls, 0)) {
++    tls_render_imps.cls = cls;
++    tls_render_imps.use_res =
++        (imp_render_use_res_t)class_getMethodImplementation(cls, @selector(useResource:usage:stages:));
++    tls_render_imps.use_ress =
++        (imp_render_use_ress_t)class_getMethodImplementation(cls, @selector(useResources:count:usage:stages:));
++    tls_render_imps.set_vbuf =
++        (imp_render_set_buf_t)class_getMethodImplementation(cls, @selector(setVertexBuffer:offset:atIndex:));
++    tls_render_imps.set_vbufs =
++        (imp_render_set_bufs_t)class_getMethodImplementation(cls, @selector(setVertexBuffers:offsets:withRange:));
++    tls_render_imps.set_vbuf_off =
++        (imp_render_set_buf_off_t)class_getMethodImplementation(cls, @selector(setVertexBufferOffset:atIndex:));
++    tls_render_imps.set_fbuf =
++        (imp_render_set_buf_t)class_getMethodImplementation(cls, @selector(setFragmentBuffer:offset:atIndex:));
++    tls_render_imps.set_fbufs =
++        (imp_render_set_bufs_t)class_getMethodImplementation(cls, @selector(setFragmentBuffers:offsets:withRange:));
++    tls_render_imps.set_fbuf_off =
++        (imp_render_set_buf_off_t)class_getMethodImplementation(cls, @selector(setFragmentBufferOffset:atIndex:));
++    tls_render_imps.set_pso =
++        (imp_render_set_pso_t)class_getMethodImplementation(cls, @selector(setRenderPipelineState:));
++    tls_render_imps.set_dsso =
++        (imp_render_set_dsso_t)class_getMethodImplementation(cls, @selector(setDepthStencilState:));
++    tls_render_imps.set_stencil =
++        (imp_render_set_stencil_t)class_getMethodImplementation(cls, @selector(setStencilReferenceValue:));
++    tls_render_imps.set_vps =
++        (imp_render_set_vps_t)class_getMethodImplementation(cls, @selector(setViewports:count:));
++    tls_render_imps.set_scissors =
++        (imp_render_set_scissors_t)class_getMethodImplementation(cls, @selector(setScissorRects:count:));
++    tls_render_imps.draw = (imp_render_draw_t)class_getMethodImplementation(
++        cls, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:)
++    );
++    tls_render_imps.draw_idx = (imp_render_draw_idx_t)class_getMethodImplementation(
++        cls, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:)
++    );
++  }
++  return &tls_render_imps;
++}
++
+ static NTSTATUS
+ _MTLRenderCommandEncoder_encodeCommands(void *obj) {
+   struct unixcall_generic_obj_cmd_noret *params = obj;
+   const struct wmtcmd_base *next = params->cmd_head.ptr;
+   id<MTLRenderCommandEncoder> encoder = (id<MTLRenderCommandEncoder>)params->encoder;
++  const struct render_encoder_imps *imps = get_render_encoder_imps(encoder);
+   bool is_fresh = (params->encoder == tls_fresh_render_encoder);
+   tls_fresh_render_encoder = 0;
+ 
+@@ -1096,6 +1230,8 @@
+   bool has_blend = is_fresh;
+   float cur_blend_r = 0.0f, cur_blend_g = 0.0f, cur_blend_b = 0.0f, cur_blend_a = 0.0f;
+ 
++  obj_handle_t cur_pso = 0;
++
+   while (next) {
+     switch ((enum WMTRenderCommandType)next->type) {
+     default:
+@@ -1123,11 +1259,12 @@
+           next = cand;
+           resources[count++] = (id<MTLResource>)((struct wmtcmd_render_useresource *)next)->resource;
+         }
+-        [encoder useResources:resources count:count usage:usage stages:stages];
++        imps->use_ress(encoder, @selector(useResources:count:usage:stages:), resources, count, usage, stages);
+       } else {
+-        [encoder useResource:(id<MTLResource>)body->resource
+-                       usage:(MTLResourceUsage)body->usage
+-                      stages:(MTLRenderStages)body->stages];
++        imps->use_res(
++            encoder, @selector(useResource:usage:stages:), (id<MTLResource>)body->resource,
++            (MTLResourceUsage)body->usage, (MTLRenderStages)body->stages
++        );
+       }
+       break;
+     }
+@@ -1152,15 +1289,17 @@
+           buffers[count] = (id<MTLBuffer>)body->buffer;
+           offsets[count++] = body->offset;
+         }
+-        [encoder setVertexBuffers:buffers offsets:offsets withRange:NSMakeRange(start, count)];
++        imps->set_vbufs(encoder, @selector(setVertexBuffers:offsets:withRange:), buffers, offsets, NSMakeRange(start, count));
+       } else {
+-        [encoder setVertexBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];
++        imps->set_vbuf(
++            encoder, @selector(setVertexBuffer:offset:atIndex:), (id<MTLBuffer>)body->buffer, body->offset, body->index
++        );
+       }
+       break;
+     }
+     case WMTRenderCommandSetVertexBufferOffset: {
+       struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;
+-      [encoder setVertexBufferOffset:body->offset atIndex:body->index];
++      imps->set_vbuf_off(encoder, @selector(setVertexBufferOffset:atIndex:), body->offset, body->index);
+       break;
+     }
+     case WMTRenderCommandSetFragmentBuffer: {
+@@ -1184,15 +1323,17 @@
+           buffers[count] = (id<MTLBuffer>)body->buffer;
+           offsets[count++] = body->offset;
+         }
+-        [encoder setFragmentBuffers:buffers offsets:offsets withRange:NSMakeRange(start, count)];
++        imps->set_fbufs(encoder, @selector(setFragmentBuffers:offsets:withRange:), buffers, offsets, NSMakeRange(start, count));
+       } else {
+-        [encoder setFragmentBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];
++        imps->set_fbuf(
++            encoder, @selector(setFragmentBuffer:offset:atIndex:), (id<MTLBuffer>)body->buffer, body->offset, body->index
++        );
+       }
+       break;
+     }
+     case WMTRenderCommandSetFragmentBufferOffset: {
+       struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;
+-      [encoder setFragmentBufferOffset:body->offset atIndex:body->index];
++      imps->set_fbuf_off(encoder, @selector(setFragmentBufferOffset:atIndex:), body->offset, body->index);
+       break;
+     }
+     case WMTRenderCommandSetMeshBuffer: {
+@@ -1259,30 +1400,35 @@
+     }
+     case WMTRenderCommandSetViewports: {
+       struct wmtcmd_render_setviewports *body = (struct wmtcmd_render_setviewports *)next;
+-      [encoder setViewports:(const MTLViewport *)body->viewports.ptr count:body->viewport_count];
++      imps->set_vps(encoder, @selector(setViewports:count:), (const MTLViewport *)body->viewports.ptr, body->viewport_count);
+       break;
+     }
+     case WMTRenderCommandSetScissorRects: {
+       struct wmtcmd_render_setscissorrects *body = (struct wmtcmd_render_setscissorrects *)next;
+-      [encoder setScissorRects:(const MTLScissorRect *)body->scissor_rects.ptr count:body->rect_count];
++      imps->set_scissors(
++          encoder, @selector(setScissorRects:count:), (const MTLScissorRect *)body->scissor_rects.ptr, body->rect_count
++      );
+       break;
+     }
+     case WMTRenderCommandSetPSO: {
+       struct wmtcmd_render_setpso *body = (struct wmtcmd_render_setpso *)next;
+       if (!body->pso)
+         break; /* never bind a nil pipeline state */
+-      [encoder setRenderPipelineState:(id<MTLRenderPipelineState>)body->pso];
++      if (body->pso != cur_pso) {
++        imps->set_pso(encoder, @selector(setRenderPipelineState:), (id<MTLRenderPipelineState>)body->pso);
++        cur_pso = body->pso;
++      }
+       break;
+     }
+     case WMTRenderCommandSetDSSO: {
+       struct wmtcmd_render_setdsso *body = (struct wmtcmd_render_setdsso *)next;
+       if (!has_dsso || body->dsso != cur_dsso) {
+-        [encoder setDepthStencilState:(id<MTLDepthStencilState>)body->dsso];
++        imps->set_dsso(encoder, @selector(setDepthStencilState:), (id<MTLDepthStencilState>)body->dsso);
+         cur_dsso = body->dsso;
+         has_dsso = true;
+       }
+       if (!has_stencil_ref || body->stencil_ref != cur_stencil_ref) {
+-        [encoder setStencilReferenceValue:body->stencil_ref];
++        imps->set_stencil(encoder, @selector(setStencilReferenceValue:), body->stencil_ref);
+         cur_stencil_ref = body->stencil_ref;
+         has_stencil_ref = true;
+       }
+@@ -1300,7 +1446,7 @@
+         has_blend = true;
+       }
+       if (!has_stencil_ref || body->stencil_ref != cur_stencil_ref) {
+-        [encoder setStencilReferenceValue:body->stencil_ref];
++        imps->set_stencil(encoder, @selector(setStencilReferenceValue:), body->stencil_ref);
+         cur_stencil_ref = body->stencil_ref;
+         has_stencil_ref = true;
+       }
+@@ -1313,23 +1459,22 @@
+     }
+     case WMTRenderCommandDraw: {
+       struct wmtcmd_render_draw *body = (struct wmtcmd_render_draw *)next;
+-      [encoder drawPrimitives:(MTLPrimitiveType)body->primitive_type
+-                  vertexStart:body->vertex_start
+-                  vertexCount:body->vertex_count
+-                instanceCount:body->instance_count
+-                 baseInstance:body->base_instance];
++      imps->draw(
++          encoder, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:),
++          (MTLPrimitiveType)body->primitive_type, body->vertex_start, body->vertex_count, body->instance_count,
++          body->base_instance
++      );
+       break;
+     }
+     case WMTRenderCommandDrawIndexed: {
+       struct wmtcmd_render_draw_indexed *body = (struct wmtcmd_render_draw_indexed *)next;
+-      [encoder drawIndexedPrimitives:(MTLPrimitiveType)body->primitive_type
+-                          indexCount:body->index_count
+-                           indexType:(MTLIndexType)body->index_type
+-                         indexBuffer:(id<MTLBuffer>)body->index_buffer
+-                   indexBufferOffset:body->index_buffer_offset
+-                       instanceCount:body->instance_count
+-                          baseVertex:body->base_vertex
+-                        baseInstance:body->base_instance];
++      imps->draw_idx(
++          encoder,
++          @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:),
++          (MTLPrimitiveType)body->primitive_type, body->index_count, (MTLIndexType)body->index_type,
++          (id<MTLBuffer>)body->index_buffer, body->index_buffer_offset, body->instance_count, body->base_vertex,
++          body->base_instance
++      );
+       break;
+     }
+     case WMTRenderCommandDrawIndirect: {
+@@ -3005,7 +3150,7 @@
+ _SharedEventListener_create(void *obj) {
+   struct unixcall_generic_obj_ret *params = obj;
+   dispatch_queue_attr_t attr =
+-      dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
++      dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+   dispatch_queue_t queue = dispatch_queue_create("org.dxmt.fence-completion", attr);
+   params->ret = (obj_handle_t)[[MTLSharedEventListener alloc] initWithDispatchQueue:queue];
+   dispatch_release(queue);

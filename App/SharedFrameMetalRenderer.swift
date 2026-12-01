@@ -4,6 +4,7 @@ import BackendAPI
 import Metal
 import Qemu
 import QuartzCore
+import os
 
 /// The render queue owns all mutable GPU state. MainActor only attaches and
 /// sizes the layer. No command-buffer wait or drawable acquisition blocks UI.
@@ -13,8 +14,9 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
   private let device: any MTLDevice
   private let render = DispatchQueue(label: "local.macOpenVM.metal-frame", qos: .userInteractive)
   private var commands: (any MTLCommandQueue)?
-  private var pipeline: (any MTLRenderPipelineState)?
-  private var smoothingPipeline: (any MTLRenderPipelineState)?
+  private var planes: PlanePipelines?
+  private static let cachedPlanes = OSAllocatedUnfairLock<PlanePipelines?>(initialState: nil)
+  private static let cachedSharpening = OSAllocatedUnfairLock<PreparedPipeline?>(initialState: nil)
   private var sharpeningPipeline: (any MTLRenderPipelineState)?
   private let compiler = DispatchQueue(label: "local.macOpenVM.metal-compiler", qos: .utility)
   private var sharpeningPreparationStarted = false
@@ -41,12 +43,19 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
   private var drawableRetryPolicy = SharedDrawableRetryPolicy()
   private var drawableRetryTicket: SharedDrawableRetryPolicy.Ticket?
   private var drawableRetryTimer: (any DispatchSourceTimer)?
+  private let planePassDescriptor = MTLRenderPassDescriptor()
+  private var retireTimer: (any DispatchSourceTimer)?
+  private var retireTimerGeneration: UInt64 = 0
+  private var retireTimerActive: (generation: UInt64, deadlineUptime: UInt64, pending: Pending)?
+  private var retireFallbacks: [UInt64: (timer: any DispatchSourceTimer, pending: Pending)] = [:]
   #if DEBUG
+    private var retireTimeoutNanosecondsForValidation: UInt64 = 2_000_000_000
     private var acquireForValidation: (@Sendable () -> Bool)?
     private var drawableSizeForValidation: (@Sendable () -> CGSize)?
     private var scheduleForValidation: (@Sendable (Int, @escaping @Sendable () -> Void) -> Void)?
     private var outputForValidation: (any MTLTexture)?
     private var beforeSharpeningInstallForValidation: (@Sendable () -> Void)?
+    private var failCommandBufferForValidation: (@Sendable () -> Bool)?
   #endif
   private var drawFeedbackEnabled = false
   private var presentationFeedbackEnabled = false
@@ -91,6 +100,12 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
     metalLayer.presentsWithTransaction = false
   }
 
+  deinit {
+    retireTimer?.cancel()
+    for entry in retireFallbacks.values { entry.timer.cancel() }
+    drawableRetryTimer?.cancel()
+  }
+
   /// Keep the current slot for redraws. On replacement, retire all reads
   /// of the previous slot before acknowledging the replacement.
   func present(
@@ -113,12 +128,9 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
               queuePresentation(frame, viewport: viewport)
               if let previous, previous.readers > 0 {
                 let pending = Pending(continuation)
-                let deadline = DispatchSource.makeTimerSource(queue: render)
-                deadline.schedule(deadline: .now() + 2)
-                deadline.setEventHandler { pending.finish(.failure(Failure.timeout)) }
-                deadline.activate()
+                let cancelDeadline = armRetireDeadline(pending)
                 previous.retired = {
-                  deadline.cancel()
+                  cancelDeadline()
                   pending.finish(.success(()))
                 }
               } else {
@@ -133,10 +145,7 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
             let previous = borrowed
             borrowed = nil
             let pending = Pending(continuation)
-            let deadline = DispatchSource.makeTimerSource(queue: render)
-            deadline.schedule(deadline: .now() + 2)
-            deadline.setEventHandler { pending.finish(.failure(Failure.timeout)) }
-            deadline.activate()
+            let cancelDeadline = armRetireDeadline(pending)
             let began = ContinuousClock.now
             command.addCompletedHandler { [self, mapping = frame.mapping, previous] value in
               let ok = value.status == .completed
@@ -150,11 +159,11 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
                 }
                 if ok, let previous, previous.readers > 0 {
                   previous.retired = {
-                    deadline.cancel()
+                    cancelDeadline()
                     pending.finish(.success(()))
                   }
                 } else {
-                  deadline.cancel()
+                  cancelDeadline()
                   pending.finish(ok ? .success(()) : .failure(Failure.gpu))
                 }
               }
@@ -345,9 +354,16 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
               scheduleDrawableRetry()
               return
             }
-            guard let commands, let command = commands.makeCommandBuffer(),
-              let drawn = stamp
-            else {
+            guard let commands, let drawn = stamp else {
+              return
+            }
+            #if DEBUG
+              let simulateCommandBufferFailure = failCommandBufferForValidation?() ?? false
+            #else
+              let simulateCommandBufferFailure = false
+            #endif
+            guard !simulateCommandBufferFailure, let command = commands.makeCommandBuffer() else {
+              scheduleDrawableRetry()
               return
             }
             // Select the latest source after acquisition. Only a submitted draw
@@ -459,6 +475,69 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
     requestDrawable()
   }
 
+  private func armRetireDeadline(_ pending: Pending) -> @Sendable () -> Void {
+    retireTimerGeneration &+= 1
+    let generation = retireTimerGeneration
+    #if DEBUG
+      let timeoutNS = retireTimeoutNanosecondsForValidation
+    #else
+      let timeoutNS: UInt64 = 2_000_000_000
+    #endif
+    let now = DispatchTime.now().uptimeNanoseconds
+    let (target, overflow) = now.addingReportingOverflow(timeoutNS)
+    let deadlineUptime = overflow ? UInt64.max : target
+    let deadline = DispatchTime(uptimeNanoseconds: deadlineUptime)
+
+    if retireTimerActive == nil {
+      let timer: any DispatchSourceTimer
+      if let existing = retireTimer {
+        timer = existing
+      } else {
+        let created = DispatchSource.makeTimerSource(queue: render)
+        created.setEventHandler { [weak self] in
+          guard let self, let active = self.retireTimerActive else { return }
+          let current = DispatchTime.now().uptimeNanoseconds
+          if current < active.deadlineUptime {
+            self.retireTimer?.schedule(
+              deadline: DispatchTime(uptimeNanoseconds: active.deadlineUptime))
+            return
+          }
+          self.retireTimerActive = nil
+          self.retireTimer?.schedule(deadline: .distantFuture)
+          active.pending.finish(.failure(Failure.timeout))
+        }
+        created.activate()
+        retireTimer = created
+        timer = created
+      }
+      retireTimerActive = (generation, deadlineUptime, pending)
+      timer.schedule(deadline: deadline)
+      return { [weak self] in
+        guard let self, self.retireTimerActive?.generation == generation else { return }
+        self.retireTimerActive = nil
+        self.retireTimer?.schedule(deadline: .distantFuture)
+      }
+    }
+
+    let fallback = DispatchSource.makeTimerSource(queue: render)
+    retireFallbacks[generation] = (fallback, pending)
+    fallback.schedule(deadline: deadline)
+    fallback.setEventHandler { [weak self] in
+      guard let self, let entry = self.retireFallbacks.removeValue(forKey: generation) else {
+        return
+      }
+      entry.timer.cancel()
+      entry.pending.finish(.failure(Failure.timeout))
+    }
+    fallback.activate()
+    return { [weak self] in
+      guard let self, let entry = self.retireFallbacks.removeValue(forKey: generation) else {
+        return
+      }
+      entry.timer.cancel()
+    }
+  }
+
   func close() {
     render.async { [self] in
       closed = true
@@ -466,11 +545,20 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
       timingCapture = nil
       presentationWanted = false
       cancelDrawableRetry()
+      let activeRetire = retireTimerActive
+      retireTimerActive = nil
+      retireTimer?.cancel()
+      retireTimer = nil
+      let pendingFallbacks = retireFallbacks
+      retireFallbacks.removeAll()
+      for entry in pendingFallbacks.values { entry.timer.cancel() }
       imports.removeAll()
       importedTextures.removeAll()
       borrowed = nil
       cache = nil
       stamp = nil
+      activeRetire?.pending.finish(.failure(Failure.closed))
+      for entry in pendingFallbacks.values { entry.pending.finish(.failure(Failure.closed)) }
       // A waiting acquisition may return later. Closed checks prevent presentation;
       // existing GPU commands retain all borrowed mappings through completion.
     }
@@ -506,17 +594,6 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
     CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
   }
 
-  /// Nearest sampling preserves pixels only for an aligned, uniform integer
-  /// enlargement (including 1x). Fractional fit uses the GPU's linear filter.
-  static func hasAlignedWholePixels(source: CGSize, viewport: CGRect) -> Bool {
-    guard source.width > 0, source.height > 0 else { return false }
-    let x = viewport.width / source.width
-    let y = viewport.height / source.height
-    let epsilon = 0.000_01
-    return x >= 1 && abs(x - x.rounded()) < epsilon && abs(y - x) < epsilon
-      && abs(viewport.minX - viewport.minX.rounded()) < epsilon
-      && abs(viewport.minY - viewport.minY.rounded()) < epsilon
-  }
   private func importBuffer(_ frame: SharedFrame) throws -> any MTLBuffer {
     if frame.connectionEpoch != importConnection || frame.streamEpoch != importEpoch {
       // Submitted GPU work and the current borrow retain their own textures.
@@ -600,19 +677,31 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
     """
 
   private func prepare() throws {
-    guard pipeline == nil else { return }
-    let library = try device.makeLibrary(source: Self.shader, options: nil)
-    let desc = MTLRenderPipelineDescriptor()
-    desc.vertexFunction = library.makeFunction(name: "plane")
-    desc.fragmentFunction = library.makeFunction(name: "opaque")
-    desc.colorAttachments[0].pixelFormat = .bgra8Unorm
-    let prepared = try device.makeRenderPipelineState(descriptor: desc)
-    desc.fragmentFunction = library.makeFunction(name: "smooth")
-    let preparedSmoothing = try device.makeRenderPipelineState(descriptor: desc)
+    guard planes == nil else { return }
     guard let queue = device.makeCommandQueue() else { throw Failure.unavailable }
-    pipeline = prepared
-    smoothingPipeline = preparedSmoothing
+    // Display recovery and view replacement can create a fresh renderer while
+    // the VM is running. Reuse immutable pipelines on the same Metal device.
+    // Compilation runs on the render queue, and a failure leaves the cache retryable.
+    planes = try Self.cachedPlanes.withLock { cached in
+      if let cached, cached.point.device === device { return cached }
+      let library = try device.makeLibrary(source: Self.shader, options: nil)
+      let descriptor = MTLRenderPipelineDescriptor()
+      descriptor.vertexFunction = library.makeFunction(name: "plane")
+      descriptor.fragmentFunction = library.makeFunction(name: "opaque")
+      descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+      let point = try device.makeRenderPipelineState(descriptor: descriptor)
+      descriptor.fragmentFunction = library.makeFunction(name: "smooth")
+      let linear = try device.makeRenderPipelineState(descriptor: descriptor)
+      let prepared = PlanePipelines(point: point, linear: linear)
+      cached = prepared
+      return prepared
+    }
     commands = queue
+  }
+
+  private struct PlanePipelines: Sendable {
+    let point: any MTLRenderPipelineState
+    let linear: any MTLRenderPipelineState
   }
 
   /// Optional compilation never blocks display delivery or makes the baseline
@@ -626,12 +715,17 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
     compiler.async { [self] in
       let prepared: PreparedPipeline?
       do {
-        let library = try device.makeLibrary(source: Self.sharpeningShader, options: nil)
-        let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction = library.makeFunction(name: "plane")
-        descriptor.fragmentFunction = library.makeFunction(name: "lightSharp")
-        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-        prepared = PreparedPipeline(try device.makeRenderPipelineState(descriptor: descriptor))
+        prepared = try Self.cachedSharpening.withLock { cached in
+          if let cached, cached.value.device === device { return cached }
+          let library = try device.makeLibrary(source: Self.sharpeningShader, options: nil)
+          let descriptor = MTLRenderPipelineDescriptor()
+          descriptor.vertexFunction = library.makeFunction(name: "plane")
+          descriptor.fragmentFunction = library.makeFunction(name: "lightSharp")
+          descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+          let built = PreparedPipeline(try device.makeRenderPipelineState(descriptor: descriptor))
+          cached = built
+          return built
+        }
       } catch {
         NSLog("macOpenVM optional sharpening unavailable: %@", String(describing: error))
         prepared = nil
@@ -679,22 +773,24 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
     _ command: any MTLCommandBuffer, texture: any MTLTexture,
     viewport: CGRect
   ) throws {
-    guard let sourceTexture, let pipeline else { throw Failure.unavailable }
-    let pass = MTLRenderPassDescriptor()
-    pass.colorAttachments[0].texture = texture
+    guard let sourceTexture, let planes else { throw Failure.unavailable }
+    let pass = planePassDescriptor
+    let attachment = pass.colorAttachments[0]!
+    attachment.texture = texture
+    defer { attachment.texture = nil }
     let fillsDrawable = viewport == CGRect(x: 0, y: 0, width: texture.width, height: texture.height)
-    pass.colorAttachments[0].loadAction = fillsDrawable ? .dontCare : .clear
-    pass.colorAttachments[0].storeAction = .store
-    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
+    attachment.loadAction = fillsDrawable ? .dontCare : .clear
+    attachment.storeAction = .store
+    attachment.clearColor = MTLClearColorMake(0, 0, 0, 1)
     guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else {
       throw Failure.gpu
     }
     let enlarged =
       viewport.width > CGFloat(sourceTexture.width)
       && viewport.height > CGFloat(sourceTexture.height)
-    let aligned = Self.hasAlignedWholePixels(
+    let aligned = GuestPresentationSettings.hasAlignedWholePixels(
       source: CGSize(width: sourceTexture.width, height: sourceTexture.height), viewport: viewport)
-    let fittedPipeline = aligned ? pipeline : (smoothingPipeline ?? pipeline)
+    let fittedPipeline = aligned ? planes.point : planes.linear
     encoder.setRenderPipelineState(
       sharpeningEnabled && enlarged ? (sharpeningPipeline ?? fittedPipeline) : fittedPipeline)
     encoder.setViewport(
@@ -707,12 +803,35 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
   }
 
   #if DEBUG
+    func planePipelineIdentitiesForValidation() async -> [ObjectIdentifier] {
+      await withCheckedContinuation { continuation in
+        render.async { [self] in
+          guard let planes else {
+            continuation.resume(returning: [])
+            return
+          }
+          continuation.resume(returning: [
+            ObjectIdentifier(planes.point), ObjectIdentifier(planes.linear),
+          ])
+        }
+      }
+    }
+
+    func sharpeningPipelineIdentityForValidation() async -> ObjectIdentifier? {
+      await withCheckedContinuation { continuation in
+        render.async { [self] in
+          continuation.resume(returning: sharpeningPipeline.map { ObjectIdentifier($0) })
+        }
+      }
+    }
+
     /// Only generated64x64 bytes; no live input, window or drawable is captured.
     func configureDrawableRetryValidation(
       acquire: @escaping @Sendable () -> Bool,
       schedule: (@Sendable (Int, @escaping @Sendable () -> Void) -> Void)? = nil,
       drawableSize: (@Sendable () -> CGSize)? = nil,
       beforeSharpeningInstall: (@Sendable () -> Void)? = nil,
+      failCommandBuffer: (@Sendable () -> Bool)? = nil,
       checkerboard: Bool = false, borrowedTexture: Bool = false
     ) async throws {
       try await withCheckedThrowingContinuation {
@@ -759,6 +878,7 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
             acquireForValidation = acquire
             drawableSizeForValidation = drawableSize
             beforeSharpeningInstallForValidation = beforeSharpeningInstall
+            failCommandBufferForValidation = failCommandBuffer
             scheduleForValidation = schedule
             continuation.resume()
           } catch { continuation.resume(throwing: error) }
@@ -864,6 +984,30 @@ final class SharedFrameMetalRenderer: @unchecked Sendable {
     func drawableRequestsForValidation() async -> Int {
       await withCheckedContinuation { continuation in
         render.async { [self] in continuation.resume(returning: drawableRequests) }
+      }
+    }
+
+    func setRetireTimeoutForValidation(milliseconds: UInt64) async {
+      await withCheckedContinuation { continuation in
+        render.async { [self] in
+          retireTimeoutNanosecondsForValidation = milliseconds * 1_000_000
+          continuation.resume()
+        }
+      }
+    }
+
+    func holdBorrowedReaderForValidation() async -> (@Sendable () -> Void)? {
+      await withCheckedContinuation { continuation in
+        render.async { [self] in
+          guard !closed, let target = borrowed else {
+            continuation.resume(returning: nil)
+            return
+          }
+          target.readers += 1
+          continuation.resume(returning: { [weak self] in
+            self?.render.async { target.finishedReading() }
+          })
+        }
       }
     }
   #endif

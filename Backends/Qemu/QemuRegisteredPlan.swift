@@ -73,20 +73,35 @@ public struct QemuRegisteredPlan: Sendable {
   public var environment: [String: String] {
     ["PATH": "/usr/bin:/bin", "LC_ALL": "C", "TMPDIR": endpoints.directory.path]
   }
+
+  package func qemuChild(
+    in runDirectory: URL, arguments: [String],
+    inheritedDescriptors: [LeaseSpawn.DescriptorMapping]
+  ) -> OwnedProcess.Configuration {
+    var child = OwnedProcess.Configuration(
+      executable: qemuExecutable, arguments: qemuArguments + arguments, workingDirectory: directory,
+      stdoutLog: runDirectory.appendingPathComponent("qemu-stdout.log"),
+      stderrLog: runDirectory.appendingPathComponent("qemu-stderr.log"),
+      environment: environment, inheritedDescriptors: inheritedDescriptors)
+    child.bundledRendererDirectory = resources.coLocatedDirectory
+    child.bundledVulkanICD = resources.activeVulkanICD
+    return child
+  }
   private let configuration: VMConfiguration
   private let resources: ReviewedQemuLaunchResources
   private let configurationBytes: Data
   private let identityBytes: Data
+  private let secureBootEnabled: Bool
   private let lock: VMLock
 
   init(
     configuration: VMConfiguration, directory: URL, endpoints: QemuRegisteredEndpoints,
     resources: ReviewedQemuLaunchResources, configurationBytes: Data, identityBytes: Data,
-    lock: VMLock
+    secureBootEnabled: Bool, lock: VMLock
   ) throws {
     let blueprint = try Self.arguments(
       configuration: configuration, directory: directory,
-      resources: resources, endpoints: endpoints)
+      resources: resources, endpoints: endpoints, secureBootEnabled: secureBootEnabled)
     vmID = configuration.id
     self.directory = directory
     self.endpoints = endpoints
@@ -98,6 +113,7 @@ public struct QemuRegisteredPlan: Sendable {
     self.resources = resources
     self.configurationBytes = configurationBytes
     self.identityBytes = identityBytes
+    self.secureBootEnabled = secureBootEnabled
     self.lock = lock
   }
   public func revalidate(lock expected: VMLock) throws {
@@ -115,7 +131,8 @@ public struct QemuRegisteredPlan: Sendable {
     }
     try resources.verify()
     try RegisteredQemuIO.platformState(
-      in: directory, diskFile: configuration.diskFile, diskBytes: configuration.diskBytes)
+      in: directory, diskFile: configuration.diskFile, diskBytes: configuration.diskBytes,
+      secureBootEnabled: secureBootEnabled)
     guard lock.owns(directory) else { throw registeredQemuFailure() }
   }
   static func validateConfiguration(
@@ -138,23 +155,26 @@ public struct QemuRegisteredPlan: Sendable {
       .contains(c.diskFile.precomposedStringWithCanonicalMapping.lowercased())
     else { throw registeredQemuFailure() }
     if let support = c.supportMedia {
-      guard let supportImage, support == supportImage.url.path,
+      guard let supportImage, support == supportImage.selectionPath,
         QemuCreationLocalPath.isValid(URL(fileURLWithPath: support), maximumBytes: 4096)
       else { throw registeredQemuFailure() }
     }
   }
   static func arguments(
     configuration c: VMConfiguration, directory: URL,
-    resources: ReviewedQemuLaunchResources, endpoints: QemuRegisteredEndpoints
+    resources: ReviewedQemuLaunchResources, endpoints: QemuRegisteredEndpoints,
+    secureBootEnabled: Bool = false
   ) throws -> ([String], [String]) {
     try arguments(
       configuration: c, directory: directory, resources: resources.creation,
-      endpoints: endpoints, supportsShared: resources.supportsShared,
+      endpoints: endpoints, secureBootEnabled: secureBootEnabled,
+      supportsShared: resources.supportsShared,
       supportImage: resources.supportImage, agentChannel: resources.agentChannel,
       displayEvaluation: resources.displayEvaluation,
       acceleratedDisplay: resources.acceleratedDisplay,
       keyboardMap: resources.keyboardMap, sharedFrameTransport: resources.sharedFrameTransport,
-      audioOutput: resources.audioOutput, extraReadOnlyTools: resources.extraReadOnlyTools)
+      audioOutput: resources.audioOutput, extraReadOnlyTools: resources.extraReadOnlyTools,
+      vulkan: resources.activeVulkanICD != nil)
   }
   static func arguments(
     configuration c: VMConfiguration, directory: URL,
@@ -162,17 +182,18 @@ public struct QemuRegisteredPlan: Sendable {
   ) throws -> ([String], [String]) {
     try arguments(
       configuration: c, directory: directory, resources: resources,
-      endpoints: endpoints, supportsShared: false, supportImage: nil, agentChannel: nil,
+      endpoints: endpoints, secureBootEnabled: resources.secureBootEnabled,
+      supportsShared: false, supportImage: nil, agentChannel: nil,
       displayEvaluation: nil, acceleratedDisplay: nil)
   }
   private static func arguments(
     configuration c: VMConfiguration, directory: URL,
     resources: ReviewedQemuCreationResources, endpoints: QemuRegisteredEndpoints,
-    supportsShared: Bool, supportImage: ReviewedQemuSupportImage?,
+    secureBootEnabled: Bool, supportsShared: Bool, supportImage: ReviewedQemuSupportImage?,
     agentChannel: ReviewedQemuAgentChannel?, displayEvaluation: ReviewedQemu2DDisplay?,
     acceleratedDisplay: ReviewedQemuAcceleratedDisplay?, keyboardMap: ReviewedQemuResource? = nil,
     sharedFrameTransport: Bool = false, audioOutput: ReviewedQemuAudioOutput? = nil,
-    extraReadOnlyTools: ReviewedQemuCaptureTools? = nil
+    extraReadOnlyTools: ReviewedQemuCaptureTools? = nil, vulkan: Bool = false
   ) throws -> ([String], [String]) {
     guard endpoints.agentChannel == agentChannel else { throw registeredQemuFailure() }
     try validateConfiguration(
@@ -185,15 +206,18 @@ public struct QemuRegisteredPlan: Sendable {
       + String(c.id.uuidString.replacingOccurrences(of: "-", with: "").lowercased().suffix(16))
     let disk = directory.path + "/" + c.diskFile
     let vars = directory.path + "/" + QemuPlatformIdentityCodec.variablesFilename
+    let secureBoot = secureBootEnabled ? "on" : "off"
+    let guestEL2 = c.nestedVirtualization == true ? "on" : "off"
     var args = [
       "-no-user-config", "-nodefaults", "-machine",
-      "virt-11.1,acpi=on,gic-version=3,secure=off,virtualization=off", "-accel", "hvf", "-cpu",
+      "virt-11.1,acpi=on,gic-version=3,secure=off,virtualization=\(guestEL2)", "-accel", "hvf",
+      "-cpu",
       "host",
       "-smp", String(c.cpuCount), "-m", String(c.memoryBytes / 1_048_576), "-display", "none",
       "-monitor", "none", "-serial", "stdio",
       "-qmp", "unix:\(endpoints.qmpSocket.path),server=on,wait=off", "-drive",
       "if=pflash,unit=0,format=raw,readonly=on,file=\(QemuPlan.escape(firmware.path))", "-device",
-      "uefi-vars-sysbus,jsonfile=\(QemuPlan.escape(vars)),size=262144,force-secure-boot=off,disable-custom-mode=on",
+      "uefi-vars-sysbus,jsonfile=\(QemuPlan.escape(vars)),size=262144,force-secure-boot=\(secureBoot),disable-custom-mode=on",
       "-chardev", "socket,id=chrtpm,path=\(endpoints.tpmSocket.path)", "-tpmdev",
       "emulator,id=tpm0,chardev=chrtpm",
       "-device", "tpm-tis-device,tpmdev=tpm0,ppi=on", "-device", "ramfb,id=display0",
@@ -238,10 +262,10 @@ public struct QemuRegisteredPlan: Sendable {
         "-device", "usb-storage,drive=installer,bus=xhci0.0,bootindex=1",
       ]
     }
-    if let support = c.supportMedia {
+    if c.supportMedia != nil, let supportImage {
       args += [
         "-drive",
-        "if=none,id=support,format=raw,media=cdrom,readonly=on,file=\(QemuPlan.escape(support))",
+        "if=none,id=support,format=raw,media=cdrom,readonly=on,file=\(QemuPlan.escape(supportImage.url.path))",
         "-device", "usb-storage,drive=support,bus=xhci0.0",
       ]
     }
@@ -294,14 +318,16 @@ public struct QemuRegisteredPlan: Sendable {
       else { throw registeredQemuFailure() }
       // One console hands firmware RAMFB to the Windows GPU. This prevents
       // the extended desktop offset caused by two separately exposed screens.
+      let gpuOptions =
+        "disable-legacy=on,disable-modern=off,neptune=on,blob=on,hostmem=\(hostWindow),edid=on,edid-refresh-rate=\(refresh),edid-4k=on,max_outputs=1,xres=\(pixels.width),yres=\(pixels.height),romfile="
+        + (vulkan ? ",venus=on" : "")
       if acceleratedDisplay.separateFirmware {
         args += [
           "-device",
-          "virtio-gpu-gl-pci,id=display1,disable-legacy=on,disable-modern=off,neptune=on,blob=on,hostmem=\(hostWindow),edid=on,edid-refresh-rate=\(refresh),edid-4k=on,max_outputs=1,xres=\(pixels.width),yres=\(pixels.height),romfile=",
+          "virtio-gpu-gl-pci,id=display1,\(gpuOptions)",
         ]
       } else {
-        args[firmwareDisplay] =
-          "virtio-ramfb-gl,id=display0,disable-legacy=on,disable-modern=off,neptune=on,blob=on,hostmem=\(hostWindow),edid=on,edid-refresh-rate=\(refresh),edid-4k=on,max_outputs=1,xres=\(pixels.width),yres=\(pixels.height),romfile="
+        args[firmwareDisplay] = "virtio-ramfb-gl,id=display0,\(gpuOptions)"
       }
       args[display + 1] = "egl-headless,gl=es,damage-readback=on"
       if sharedFrameTransport {
@@ -322,6 +348,11 @@ public struct QemuRegisteredPlan: Sendable {
         "if=none,id=capturetools,format=raw,media=cdrom,readonly=on,file=\(QemuPlan.escape(extraReadOnlyTools.image.url.path))",
         "-device", "usb-storage,id=capture-tools0,drive=capturetools,bus=xhci0.0",
       ]
+    }
+    if c.nestedVirtualization == true {
+      // The bundled ArmVirt firmware's timed boot-menu wait stalls at EL2 on HVF.
+      // Let EDK2 continue directly to the existing boot entry via fw_cfg.
+      args += ["-boot", "menu=on,splash-time=0"]
     }
     return (
       args,
@@ -373,21 +404,24 @@ public struct QemuRegisteredPlan: Sendable {
     host: HostResources = .current,
     verify: () throws -> Void
   ) throws -> QemuRegisteredPlan {
-    let bytes = try storedState(
+    let state = try storedState(
       configuration: configuration, in: directory, platformIdentity: platformIdentity,
       resources: resources, lock: lock, host: host, verify: verify)
     try endpoints.requireChildSocketsAbsent()
     return try QemuRegisteredPlan(
       configuration: configuration, directory: directory, endpoints: endpoints,
-      resources: resources, configurationBytes: bytes, identityBytes: platformIdentity, lock: lock)
+      resources: resources, configurationBytes: state.configuration,
+      identityBytes: platformIdentity,
+      secureBootEnabled: state.secureBootEnabled, lock: lock)
   }
   private static func storedState(
     configuration: VMConfiguration, in directory: URL, platformIdentity: Data,
     resources: ReviewedQemuLaunchResources, lock: VMLock, host: HostResources,
     verify: () throws -> Void
-  ) throws -> Data {
+  ) throws -> (configuration: Data, secureBootEnabled: Bool) {
     guard host.architecture == .arm64,
-      ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27, lock.owns(directory)
+      ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        >= resources.creation.requiredHostMajorVersion, lock.owns(directory)
     else { throw registeredQemuFailure() }
     try ConfigurationValidator.validate(configuration, host: host)
     try QemuRegisteredPlan.validateConfiguration(
@@ -400,15 +434,16 @@ public struct QemuRegisteredPlan: Sendable {
         directory.appendingPathComponent(QemuPlatformIdentityCodec.filename), maximum: 8192,
         mode: 0o600) == platformIdentity
     else { throw registeredQemuFailure() }
-    try QemuPlatformIdentityCodec.validate(
+    let secureBootEnabled = try QemuPlatformIdentityCodec.validate(
       platformIdentity, for: configuration, resources: resources.creation)
     try RegisteredQemuIO.platformState(
-      in: directory, diskFile: configuration.diskFile, diskBytes: configuration.diskBytes)
+      in: directory, diskFile: configuration.diskFile, diskBytes: configuration.diskBytes,
+      secureBootEnabled: secureBootEnabled)
     if let media = configuration.installationMedia {
       try RegisteredQemuIO.readOnlyImage(URL(fileURLWithPath: media))
     }
     try verify()
     guard lock.owns(directory) else { throw registeredQemuFailure() }
-    return bytes
+    return (bytes, secureBootEnabled)
   }
 }

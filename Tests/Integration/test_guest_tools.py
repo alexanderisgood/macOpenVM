@@ -74,6 +74,38 @@ class GuestToolsInputTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tools.iso_files(data)
 
+    def test_hdiutil_alignment_before_padding_preserves_iso_payload(self):
+        def record(name, sector, size, flags=0, system_use=b""):
+            entry = bytearray(33)
+            entry[2:6] = sector.to_bytes(4, "little")
+            entry[10:14] = size.to_bytes(4, "little")
+            entry[25] = flags
+            entry[32] = len(name)
+            entry += name + b"\0" * (len(name) % 2 == 0) + system_use
+            entry[0] = len(entry)
+            return entry
+
+        sector = 2048
+        image = bytearray(22 * sector)
+        timestamps = bytes([126, 11, 24, 12, 0, 0, 0]) * 2
+        system_use = b"TF\x13\x01\x03" + timestamps + b"\0PD\x06\x01\0\0"
+        for kind, name in [(1, b"PROBE.TXT;1"), (2, "probe.txt;1".encode("utf-16-be"))]:
+            descriptor = (15 + kind) * sector
+            image[descriptor:descriptor + 7] = bytes([kind]) + b"CD001\x01"
+            root = record(b"\0", 18 + kind, sector, flags=2)
+            image[descriptor + 156:descriptor + 156 + len(root)] = root
+            start = (18 + kind) * sector
+            entry = record(name, 21, 5, system_use=system_use)
+            image[start:start + len(entry)] = entry
+        image[17 * sector + 88:17 * sector + 91] = b"%/E"
+        image[18 * sector:18 * sector + 7] = b"\xffCD001\x01"
+        image[21 * sector:21 * sector + 5] = b"probe"
+
+        normalized, files = tools.iso_files(image, normalize=True)
+        self.assertNotIn(timestamps, normalized)
+        self.assertEqual(files, {"probe.txt": b"probe"})
+        self.assertEqual(tools.iso_files(normalized)[1], files)
+
     def test_header_pins_complete_payload_and_correct_services(self):
         value = tools.header({"drivers/network/file.inf": b"payload"}, tools.PACKAGES)
         self.assertIn('L"drivers\\\\network\\\\file.inf"', value)

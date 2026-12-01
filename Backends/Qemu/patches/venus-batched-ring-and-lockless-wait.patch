@@ -1,0 +1,194 @@
+--- a/src/venus/vkr_ring.h
++++ b/src/venus/vkr_ring.h
+@@ -91,6 +91,8 @@
+ 
+    /* ring thread */
+    uint64_t idle_timeout;
++   uint32_t decoded_head;
++   uint32_t published_head;
+    void *cmd;
+ 
+    mtx_t mutex;
+@@ -133,7 +135,7 @@
+ static inline uint32_t
+ vkr_ring_load_head(const struct vkr_ring *ring)
+ {
+-   return atomic_load_explicit(ring->control.head, memory_order_acquire);
++   return atomic_load_explicit(ring->control.head, memory_order_seq_cst);
+ }
+ 
+ static inline void
+--- a/src/venus/vkr_ring.c
++++ b/src/venus/vkr_ring.c
+@@ -8,6 +8,10 @@
+ #include <stdio.h>
+ #include <sys/resource.h>
+ #include <time.h>
++#ifdef __APPLE__
++#include <pthread.h>
++#include <sys/qos.h>
++#endif
+ 
+ #include "venus-protocol/vn_protocol_renderer_dispatches.h"
+ 
+@@ -60,10 +64,10 @@
+ static void
+ vkr_ring_store_head(struct vkr_ring *ring, uint32_t ring_head)
+ {
+-   /* the renderer is expected to load the head with memory_order_acquire,
+-    * forming a release-acquire ordering
+-    */
+-   atomic_store_explicit(ring->control.head, ring_head, memory_order_release);
++   /* seq_cst pairs with vkr_context_wait_ring_seqno's seq_cst store of
++    * wait_ring.id and load of head so the lockless fast-path check cannot
++    * miss an active waiter. */
++   atomic_store_explicit(ring->control.head, ring_head, memory_order_seq_cst);
+ }
+ 
+ static uint32_t
+@@ -212,6 +216,17 @@
+ #endif
+ }
+ 
++static inline void
++vkr_ring_publish_head(struct vkr_ring *ring, uint32_t cur_ring_head)
++{
++   ring->published_head = cur_ring_head;
++   vkr_ring_store_head(ring, cur_ring_head);
++   vkr_context_on_ring_seqno_update(ring->dispatch.data, ring->id, cur_ring_head);
++}
++
++#define VKR_RING_PUBLISH_MAX_CMDS  32u
++#define VKR_RING_PUBLISH_MAX_BYTES 4096u
++
+ static bool
+ vkr_ring_submit_cmd(struct vkr_ring *ring,
+                     const uint8_t *buffer,
+@@ -219,26 +234,35 @@
+                     uint32_t ring_head)
+ {
+    struct vkr_cs_decoder *dec = &ring->decoder;
+-   if (vkr_cs_decoder_get_fatal(dec)) {
++   if (unlikely(vkr_cs_decoder_get_fatal(dec))) {
+       vkr_log("ring_submit_cmd: early bail due to fatal decoder state");
+       return false;
+    }
+ 
+    vkr_cs_decoder_set_buffer_stream(dec, buffer, size);
++   ring->decoded_head = ring_head;
++   uint32_t cmds_since_publish = 0;
+ 
+    while (vkr_cs_decoder_has_command(dec)) {
+       vn_dispatch_command(&ring->dispatch);
+-      if (vkr_cs_decoder_get_fatal(dec)) {
++      if (unlikely(vkr_cs_decoder_get_fatal(dec))) {
+          vkr_log("ring_submit_cmd: vn_dispatch_command failed");
+ 
+          vkr_cs_decoder_reset(dec);
+          return false;
+       }
+ 
+-      /* update the ring head intra-cs to optimize ring space */
+-      const uint32_t cur_ring_head = ring_head + (dec->cur - buffer);
+-      vkr_ring_store_head(ring, cur_ring_head);
+-      vkr_context_on_ring_seqno_update(ring->dispatch.data, ring->id, cur_ring_head);
++      /* Batch ring head publication intra-cs to avoid per-command barriers
++       * and cache-line contention while still reclaiming space promptly. */
++      const uint32_t cur_ring_head = ring_head + (uint32_t)(dec->cur - buffer);
++      ring->decoded_head = cur_ring_head;
++      cmds_since_publish++;
++      if (cmds_since_publish >= VKR_RING_PUBLISH_MAX_CMDS ||
++          (uint32_t)(cur_ring_head - ring->published_head) >= VKR_RING_PUBLISH_MAX_BYTES ||
++          !vkr_cs_decoder_has_command(dec)) {
++         vkr_ring_publish_head(ring, cur_ring_head);
++         cmds_since_publish = 0;
++      }
+    }
+ 
+    vkr_cs_decoder_reset(dec);
+@@ -254,6 +278,10 @@
+ 
+    snprintf(thread_name, ARRAY_SIZE(thread_name), "vkr-ring-%d", ctx->ctx_id);
+    u_thread_setname(thread_name);
++#ifdef __APPLE__
++   /* Per-thread QoS on Darwin rather than process-wide setpriority(). */
++   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#else
+    if (ring->prio_valid && setpriority(PRIO_PROCESS, 0, ring->prio)) {
+ #ifdef DEBUG
+       /* Currently venus doesn't forward the CAP_SYS_NICE request upon forking, so
+@@ -263,6 +291,7 @@
+       vkr_log("failed to set ring thread priority to %d (%d)", ring->prio, errno);
+ #endif
+    }
++#endif
+ 
+    uint64_t last_submit = vkr_ring_now();
+    uint32_t relax_iter = 0;
+@@ -439,6 +468,9 @@
+ {
+    TRACE_FUNC();
+ 
++   if (ring->decoded_head != ring->published_head)
++      vkr_ring_publish_head(ring, ring->decoded_head);
++
+    bool ok = true;
+ 
+    mtx_lock(&ring->mutex);
+--- a/src/venus/vkr_context.h
++++ b/src/venus/vkr_context.h
+@@ -60,7 +60,7 @@
+    struct {
+       mtx_t mutex;
+       cnd_t cond;
+-      uint64_t id;
++      _Atomic uint64_t id;
+       /* This represents the ring head position to be waited on. The protocol supports
+        * 64bit seqno and we only use 32bit internally because the delta between the ring
+        * head and ring current will never exceed the ring size, which is far smaller than
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -423,8 +423,12 @@
+                                  uint64_t ring_id,
+                                  uint32_t ring_seqno)
+ {
++   if (likely(atomic_load_explicit(&ctx->wait_ring.id, memory_order_seq_cst) != ring_id))
++      return;
++
+    mtx_lock(&ctx->wait_ring.mutex);
+-   if (ctx->wait_ring.id == ring_id && vkr_seqno_ge(ring_seqno, ctx->wait_ring.seqno))
++   if (atomic_load_explicit(&ctx->wait_ring.id, memory_order_relaxed) == ring_id &&
++       vkr_seqno_ge(ring_seqno, ctx->wait_ring.seqno))
+       cnd_signal(&ctx->wait_ring.cond);
+    mtx_unlock(&ctx->wait_ring.mutex);
+ }
+@@ -434,9 +438,12 @@
+                                 uint64_t ring_id,
+                                 uint32_t *out_seqno)
+ {
++   if (likely(atomic_load_explicit(&ctx->wait_ring.id, memory_order_acquire) != ring_id))
++      return false;
++
+    bool wait_ring = false;
+    mtx_lock(&ctx->wait_ring.mutex);
+-   if (ctx->wait_ring.id == ring_id) {
++   if (atomic_load_explicit(&ctx->wait_ring.id, memory_order_relaxed) == ring_id) {
+       wait_ring = true;
+       *out_seqno = ctx->wait_ring.seqno;
+    }
+@@ -464,13 +471,13 @@
+    bool ok = true;
+ 
+    mtx_lock(&ctx->wait_ring.mutex);
+-   ctx->wait_ring.id = ring->id;
+    ctx->wait_ring.seqno = ring_seqno;
++   atomic_store_explicit(&ctx->wait_ring.id, ring->id, memory_order_seq_cst);
+    while (!vkr_context_get_fatal(ctx) && ok &&
+           !vkr_seqno_ge(vkr_ring_load_head(ring), ring_seqno)) {
+       ok = cnd_wait(&ctx->wait_ring.cond, &ctx->wait_ring.mutex) == thrd_success;
+    }
+-   ctx->wait_ring.id = 0;
++   atomic_store_explicit(&ctx->wait_ring.id, 0, memory_order_release);
+    mtx_unlock(&ctx->wait_ring.mutex);
+ 
+    return ok;

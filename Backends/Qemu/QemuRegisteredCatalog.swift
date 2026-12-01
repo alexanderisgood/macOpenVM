@@ -31,6 +31,11 @@ public enum QemuRegisteredCatalog {
     guard configuration.guest == .windows11, configuration.backend == .qemuHVF,
       configuration.architecture == .arm64, configuration.boot == .efi
     else { throw registeredQemuFailure() }
+    if let packaged = try bundledEvaluation(
+      for: configuration, profile: .basic, projectRoot: projectRoot)
+    {
+      return packaged
+    }
     let selected: ReviewedQemuLaunchResources
     switch configuration.network {
     case .disconnected: selected = try offlineEvaluation(projectRoot: projectRoot)
@@ -56,6 +61,11 @@ public enum QemuRegisteredCatalog {
   public static func twoDimensionalDisplayEvaluation(
     for configuration: VMConfiguration, projectRoot: URL
   ) throws -> ReviewedQemuLaunchResources {
+    if let packaged = try bundledEvaluation(
+      for: configuration, profile: .display, projectRoot: projectRoot)
+    {
+      return packaged
+    }
     var base = configuration
     base.supportMedia = nil
     let selected = try registeredEvaluation(for: base, projectRoot: projectRoot)
@@ -139,7 +149,11 @@ public enum QemuRegisteredCatalog {
   /// Separately reviewed runtime capability. Creation provenance remains the offline profile.
   /// This grants no VM launch, networking consent, Windows or redistribution approval.
   public static func sharedEvaluation(projectRoot: URL) throws -> ReviewedQemuLaunchResources {
-    let offline = try offlineEvaluation(projectRoot: projectRoot)
+    if let bundled = try QemuBundledWindowsRuntime.current() {
+      return try bundled.resources(
+        legacy: checkoutOfflineEvaluation(projectRoot: projectRoot).creation, profile: .basic)
+    }
+    let offline = try checkoutOfflineEvaluation(projectRoot: projectRoot)
     let candidate = projectRoot.path + "/.lab/qemu-slirp-candidate-50c20db5653a47dd8a73d36439f45e66"
     let slirp = candidate + "/private-libslirp/lib/libslirp.0.dylib"
     let library = ReviewedQemuLibrary(
@@ -170,6 +184,47 @@ public enum QemuRegisteredCatalog {
   }
 
   public static func offlineEvaluation(projectRoot: URL) throws -> ReviewedQemuLaunchResources {
+    let checkout = try checkoutOfflineEvaluation(projectRoot: projectRoot)
+    guard let bundled = try QemuBundledWindowsRuntime.current() else { return checkout }
+    return try bundled.resources(legacy: checkout.creation, profile: .basic)
+  }
+
+  /// Resolves creation resources for Secure Boot inspection and stopped-VM enrollment.
+  /// Inside a signed app bundle this uses the sealed WindowsRuntime; outside a bundle
+  /// an explicit Microsoft v1.7.2 defaults file is verified against its pinned SHA-256.
+  public static func secureBootCreationResources(
+    projectRoot: URL, defaultsURL: URL? = nil
+  ) throws -> ReviewedQemuCreationResources {
+    let checkout = try checkoutOfflineEvaluation(projectRoot: projectRoot)
+    if let bundled = try QemuBundledWindowsRuntime.current() {
+      return try bundled.resources(legacy: checkout.creation, profile: .basic).creation
+    }
+    guard let defaultsURL else { return checkout.creation }
+    let seed = try RegisteredQemuIO.reviewed(
+      defaultsURL, count: QemuWindowsSecureBoot.seedBytes, sha256: QemuWindowsSecureBoot.seedSHA256)
+    return try ReviewedQemuCreationResources(
+      resources: checkout.creation.resources, uefiVariablesTemplate: seed,
+      legacyBundleIdentity: checkout.creation.resources,
+      requiredHostMajorVersion: ReviewedQemuCreationResources.minimumBundledHostMajorVersion)
+  }
+
+  static func bundledEvaluation(
+    for configuration: VMConfiguration, profile: QemuGuestToolsCatalog.Profile, projectRoot: URL
+  ) throws -> ReviewedQemuLaunchResources? {
+    guard let bundled = try QemuBundledWindowsRuntime.current() else { return nil }
+    guard configuration.guest == .windows11, configuration.backend == .qemuHVF,
+      configuration.architecture == .arm64, configuration.boot == .efi
+    else { throw registeredQemuFailure() }
+    return try bundled.resources(
+      legacy: checkoutOfflineEvaluation(projectRoot: projectRoot).creation,
+      profile: profile,
+      supportImage: bundled.supportImage(
+        for: configuration.supportMedia, profile: profile, projectRoot: projectRoot))
+  }
+
+  private static func checkoutOfflineEvaluation(projectRoot: URL) throws
+    -> ReviewedQemuLaunchResources
+  {
     guard QemuCreationLocalPath.isValid(projectRoot, maximumBytes: 4096) else {
       throw registeredQemuFailure()
     }

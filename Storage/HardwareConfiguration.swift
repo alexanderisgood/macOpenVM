@@ -8,17 +8,19 @@ enum HardwareConfigurationFault: Sendable { case afterBackup, afterRename, after
 extension VMFiles {
   package func commitHardwareConfiguration(
     in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64,
-    host: HostResources, backupID: UUID, lock: VMLock
+    nestedVirtualization: Bool?, host: HostResources, backupID: UUID, lock: VMLock
   ) throws -> String? {
     try commitHardwareConfiguration(
       in: directory, expected: expected, cpuCount: cpuCount, memoryBytes: memoryBytes,
-      host: host, backupID: backupID, lock: lock, fault: nil)
+      nestedVirtualization: nestedVirtualization, host: host, backupID: backupID, lock: lock,
+      fault: nil)
   }
 
   /// Keep the entire admission, exact-token replacement and durable backup on the I/O actor.
   func commitHardwareConfiguration(
     in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64,
-    host: HostResources, backupID: UUID, lock: VMLock, fault: HardwareConfigurationFault?
+    nestedVirtualization: Bool?, host: HostResources, backupID: UUID, lock: VMLock,
+    fault: HardwareConfigurationFault?
   ) throws -> String? {
     guard lock.owns(directory) else { throw diskGrowthError(.busy) }
     try lock.reserveConfigurationChange(forVMID: expected.id)
@@ -31,8 +33,9 @@ extension VMFiles {
         throw diskGrowthError(.staleOperation)
       }
       let replacement = try DiskGrowthIO.replacingHardware(
-        original, cpuCount: cpuCount, memoryBytes: memoryBytes, host: host)
-      if expected.cpuCount == cpuCount && expected.memoryBytes == memoryBytes { return nil }
+        original, cpuCount: cpuCount, memoryBytes: memoryBytes,
+        nestedVirtualization: nestedVirtualization, host: host)
+      if original == replacement { return nil }
       let disk = try DiskGrowthIO.openDisk(expected.diskFile, at: anchor, writable: false)
       defer { close(disk) }
       guard

@@ -1,0 +1,121 @@
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -135,6 +135,9 @@
+ class MTLD3D12Device : public ID3D12Device1 {
+ public:
+   virtual WMT::Device GetMTLDevice() = 0;
++#ifdef DXMT_NATIVE
++  virtual bool SupportsColorResolve(WMTPixelFormat format) const = 0;
++#endif
+ 
+   virtual D3D_FEATURE_LEVEL GetFeatureLevel() = 0;
+ 
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -31,6 +31,9 @@
+ class MTLD3D12DeviceImpl : public MTLD3D12Object<ComObject<MTLD3D12Device>> {
+ 
+   Com<IMTLDXGIAdapter> adapter_;
++#ifdef DXMT_NATIVE
++  FormatCapabilityInspector format_inspector_;
++#endif
+ 
+   dxmt::mutex residency_lock_;
+   WMT::Reference<WMT::ResidencySet> residency_set_;
+@@ -49,8 +52,19 @@
+       ERR("Failed to create MTLResidencySet: ", err.description().getUTF8String());
+       return E_FAIL;
+     }
++#ifdef DXMT_NATIVE
++    format_inspector_.Inspect(GetMTLDevice());
++#endif
+     return S_OK;
+   };
++
++#ifdef DXMT_NATIVE
++  bool SupportsColorResolve(WMTPixelFormat format) const override {
++    const auto it = format_inspector_.textureCapabilities.find(format);
++    return it != format_inspector_.textureCapabilities.end() &&
++           any_bit_set(it->second & FormatCapability::Color) && any_bit_set(it->second & FormatCapability::Resolve);
++  }
++#endif
+ 
+   WMT::Device
+   GetMTLDevice() {
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -619,7 +619,74 @@
+       ID3D12Resource *pDstResource, UINT DstSubresource, ID3D12Resource *pSrcResource, UINT SrcSubresource,
+       DXGI_FORMAT Format
+   ) {
++#ifdef DXMT_NATIVE
++    if (!allocator_ || FAILED(recording_status_) || encoder_count != std::numeric_limits<size_t>::max())
++      return;
++    if (allocator_->type_ != D3D12_COMMAND_LIST_TYPE_DIRECT || !pDstResource || !pSrcResource ||
++        pDstResource == pSrcResource) {
++      recording_status_ = E_INVALIDARG;
++      return;
++    }
++    auto *dst = static_cast<MTLD3D12Resource *>(pDstResource)->texture.ptr();
++    auto *src = static_cast<MTLD3D12Resource *>(pSrcResource)->texture.ptr();
++    const auto to = pDstResource->GetDesc(), from = pSrcResource->GetDesc();
++    if (!dst || !src || to.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
++        from.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || dst->sampleCount() != 1 ||
++        src->sampleCount() <= 1 || src->miplevelCount() != 1 || !dst->miplevelCount() ||
++        SrcSubresource >= src->arrayLength() || DstSubresource / dst->miplevelCount() >= dst->arrayLength() ||
++        !(from.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) {
++      recording_status_ = E_INVALIDARG;
++      return;
++    }
++
++    const UINT level = DstSubresource % dst->miplevelCount();
++    const auto extent = MipExtent(*dst, level);
++    if (extent.width != src->width() || extent.height != src->height()) {
++      recording_status_ = E_INVALIDARG;
++      return;
++    }
++    MTL_DXGI_FORMAT_DESC metal{};
++    if (FAILED(MTLQueryDXGIFormat(device_->GetMTLDevice(), Format, metal)) ||
++        Format != from.Format || Format != to.Format || (metal.Flag & MTL_DXGI_FORMAT_TYPELESS) ||
++        dst->pixelFormat() != metal.PixelFormat || src->pixelFormat() != metal.PixelFormat ||
++        !device_->SupportsColorResolve(metal.PixelFormat)) {
++      recording_status_ = E_NOTIMPL;
++      return;
++    }
++    constexpr size_t required = sizeof(RenderEncoderData) + alignof(RenderEncoderData) - 1;
++    if (allocator_->cpu_heap_offset_ >= kCPUHeapSize || kCPUHeapSize - allocator_->cpu_heap_offset_ <= required) {
++      recording_status_ = E_OUTOFMEMORY;
++      return;
++    }
++    auto &source = src->view(src->fullView);
++    auto &destination = dst->view(dst->fullView);
++    if (!source.texture || !destination.texture) {
++      recording_status_ = E_FAIL;
++      return;
++    }
++    allocator_->InvalidateCurrentPass();
++    auto *resolve = allocator_->AllocatePass<RenderEncoderData>();
++    resolve->type = EncoderType::Render;
++    resolve->cmd_head.type = WMTRenderCommandNop;
++    resolve->cmd_head.next.set(nullptr);
++    resolve->cmd_tail = reinterpret_cast<wmtcmd_base *>(&resolve->cmd_head);
++    resolve->render_target_count = 1;
++    resolve->render_target_array_length = 1;
++    resolve->render_target_width = extent.width;
++    resolve->render_target_height = extent.height;
++    resolve->default_raster_sample_count = src->sampleCount();
++    auto &color = resolve->colors[0];
++    color.attachment = source;
++    color.load_action = WMTLoadActionLoad;
++    color.store_action = WMTStoreActionStoreAndMultisampleResolve;
++    color.slice = SrcSubresource;
++    color.resolve_attachment = destination;
++    color.resolve_level = level;
++    color.resolve_slice = DstSubresource / dst->miplevelCount();
++    allocator_->InvalidateCurrentPass();
++#else
+     IMPLEMENT_ME
++#endif
+   };
+ 
+   void STDMETHODCALLTYPE

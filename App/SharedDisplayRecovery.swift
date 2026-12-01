@@ -27,6 +27,11 @@ struct SharedDisplayRecovery {
     return FrameRequest(retryDeadline: pendingRetryDeadline)
   }
 
+  /// Return once to the full raster on the connected RFB input session.
+  mutating func requestFullRaster(at now: ContinuousClock.Instant) {
+    pendingRetryDeadline = now
+  }
+
   mutating func completedFrame() {
     guard completedFrames < 120 else { return }
     completedFrames += 1

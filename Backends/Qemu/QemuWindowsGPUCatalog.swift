@@ -8,6 +8,11 @@ extension QemuRegisteredCatalog {
   public static func acceleratedDisplayEvaluation(
     for configuration: VMConfiguration, projectRoot: URL
   ) throws -> ReviewedQemuLaunchResources {
+    if let packaged = try bundledEvaluation(
+      for: configuration, profile: .accelerated, projectRoot: projectRoot)
+    {
+      return packaged
+    }
     var base = configuration
     base.supportMedia = nil
     let original = try registeredEvaluation(for: base, projectRoot: projectRoot)
@@ -58,8 +63,8 @@ extension QemuRegisteredCatalog {
       ReviewedQemuLibrary(
         url: projectRoot.appendingPathComponent(
           ".lab/neptune-protocol2-20261016/graphics/lib/libdxmt-native.dylib"),
-        byteCount: 29_372_544,
-        sha256: "33cb83d00c5a8041b1442de482d256fa7146269a8306a635f88c076190693cbf",
+        byteCount: 29_373_744,
+        sha256: "0658e08f4367d0e8a8b41d7ef934a00e3a07582a4f146d7e28ef77651a27b78d",
         importPaths: [
           "/Users/developer/Documents/Code/VM/macOpenVM/.lab/neptune-protocol2-20261016/graphics/lib/libdxmt-native.dylib"
         ],
@@ -133,16 +138,16 @@ extension QemuRegisteredCatalog {
       runtimeQemu: ReviewedQemuResource(
         role: .qemu,
         url: projectRoot.appendingPathComponent(
-          ".lab/host-frame-performance-20261117/runtime/qemu-system-aarch64"),
-        byteCount: 26_814_464,
-        sha256: "7e51d58e365454b9f01e9a21f60ea5fa2d64337185b52ee162a6fc669a0fac66"),
+          ".lab/release-snapshot-pacing/runtime/catch-up/qemu-system-aarch64"),
+        byteCount: 26_815_088,
+        sha256: "206ce78410f95197046d88b7fdf3e84ab11fa9d879f5adf0743dc2b94d6b0c28"),
       supportsShared: original.supportsShared,
       supportImage: carrier,
       renderServer: ReviewedQemuRenderServer(
         url: projectRoot.appendingPathComponent(
           ".lab/neptune-protocol2-20261016/graphics/libexec/virgl_render_server"),
-        byteCount: 1_666_624,
-        sha256: "d568dd3ddf475962569628a2a90fb97cc978a7bae4cd3a356894275e2d9ed264",
+        byteCount: 1_676_176,
+        sha256: "adc6e83dbf2a08b041e3c45f20eff74e8f799e69cf7315e6768190870e84d35f",
         imports: ["/usr/lib/libSystem.B.dylib"]),
       // This private Windows GPU trial was installed with the UK keyboard.
       // Ordinary VM creation/launch retains its original keymap selection.

@@ -5,6 +5,19 @@ import Darwin
 import Foundation
 
 enum RegisteredQemuIO {
+  struct CheckedFile {
+    fileprivate let url: URL
+    fileprivate let metadata: stat
+
+    func requireUnchanged() throws {
+      try RegisteredQemuIO.ancestry(
+        url.deletingLastPathComponent(), homebrew: url.path.hasPrefix("/opt/homebrew/Cellar/"))
+      var named = stat()
+      guard lstat(url.path, &named) == 0, RegisteredQemuIO.stable(metadata, named)
+      else { throw registeredQemuFailure() }
+    }
+  }
+
   static func ancestry(_ url: URL, homebrew: Bool = false) throws {
     guard QemuCreationLocalPath.isValid(url, maximumBytes: 4096) else {
       throw registeredQemuFailure()
@@ -19,7 +32,13 @@ enum RegisteredQemuIO {
       let reviewedCellar =
         homebrew && path == "/opt/homebrew/Cellar" && info.st_uid == geteuid()
         && info.st_gid == 80 && info.st_mode & 0o7777 == 0o775
-      guard info.st_mode & 0o022 == 0 || path == "/private/tmp" || reviewedCellar else {
+      // macOS's system Applications directory is writable by the admin group.
+      let systemApplications =
+        path == "/Applications" && info.st_uid == 0 && info.st_gid == 80
+        && info.st_mode & 0o002 == 0
+      guard
+        info.st_mode & 0o022 == 0 || path == "/private/tmp" || reviewedCellar || systemApplications
+      else {
         throw registeredQemuFailure()
       }
     }
@@ -31,18 +50,44 @@ enum RegisteredQemuIO {
     else { throw registeredQemuFailure() }
     return info
   }
-  static func reviewed(_ url: URL, count: UInt64, sha256: String) throws -> Data {
+  /// Hash every verified byte and retain only the prefix the caller needs.
+  static func reviewed(
+    _ url: URL, count: UInt64, sha256: String, prefix: Int? = nil
+  ) throws -> Data {
+    try inspect(url, count: count, sha256: sha256, prefix: prefix).header
+  }
+
+  static func inspect(
+    _ url: URL, count: UInt64, sha256: String, prefix: Int?, executable: Bool = false
+  ) throws -> (header: Data, file: CheckedFile) {
     guard registeredDigestShape(sha256), count > 0, count <= 134_217_728 else {
       throw registeredQemuFailure()
     }
-    let bytes = try read(
-      url, maximum: Int(count), mode: nil, homebrew: url.path.hasPrefix("/opt/homebrew/Cellar/"))
-    guard UInt64(bytes.count) == count,
-      SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == sha256
+    let prefix = min(prefix ?? Int(count), Int(count))
+    guard prefix >= 0 else { throw registeredQemuFailure() }
+    var header = Data(capacity: prefix)
+    var hash = SHA256()
+    let metadata = try consume(
+      url, maximum: Int(count), mode: nil, homebrew: url.path.hasPrefix("/opt/homebrew/Cellar/")
+    ) { chunk in
+      hash.update(data: chunk)
+      if header.count < prefix {
+        header.append(chunk.prefix(prefix - header.count))
+      }
+    }
+    guard UInt64(metadata.st_size) == count, !executable || metadata.st_mode & 0o111 != 0,
+      hash.finalize().map({ String(format: "%02x", $0) }).joined() == sha256
     else { throw registeredQemuFailure() }
-    return bytes
+    return (header, CheckedFile(url: url, metadata: metadata))
   }
   static func read(_ url: URL, maximum: Int, mode: mode_t?, homebrew: Bool = false) throws -> Data {
+    var bytes = Data()
+    _ = try consume(url, maximum: maximum, mode: mode, homebrew: homebrew) { bytes.append($0) }
+    return bytes
+  }
+  private static func consume(
+    _ url: URL, maximum: Int, mode: mode_t?, homebrew: Bool, accept: (Data) -> Void
+  ) throws -> stat {
     guard QemuCreationLocalPath.isValid(url, maximumBytes: 4096) else {
       throw registeredQemuFailure()
     }
@@ -55,19 +100,20 @@ enum RegisteredQemuIO {
       before.st_size >= 0, before.st_size <= maximum
     else { throw registeredQemuFailure() }
     let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-    var bytes = Data()
-    while let chunk = try handle.read(upToCount: min(1_048_576, maximum - bytes.count + 1)),
+    var length = 0
+    while let chunk = try handle.read(upToCount: min(1_048_576, maximum - length + 1)),
       !chunk.isEmpty
     {
-      bytes.append(chunk)
-      guard bytes.count <= maximum else { throw registeredQemuFailure() }
+      length += chunk.count
+      guard length <= maximum else { throw registeredQemuFailure() }
+      accept(chunk)
     }
     var after = stat()
     var named = stat()
     guard fstat(fd, &after) == 0, lstat(url.path, &named) == 0,
-      stable(before, after), stable(after, named), bytes.count == after.st_size
+      stable(before, after), stable(after, named), length == after.st_size
     else { throw registeredQemuFailure() }
-    return bytes
+    return after
   }
   static func readOnlyImage(_ url: URL) throws {
     guard QemuCreationLocalPath.isValid(url, maximumBytes: 4096) else {
@@ -96,12 +142,16 @@ enum RegisteredQemuIO {
       UInt64(info.st_size) <= maximum, bytes == nil || UInt64(info.st_size) == bytes
     else { throw registeredQemuFailure() }
   }
-  static func platformState(in directory: URL, diskFile: String, diskBytes: UInt64) throws {
+  static func platformState(
+    in directory: URL, diskFile: String, diskBytes: UInt64, secureBootEnabled: Bool
+  ) throws {
     _ = try self.directory(directory)
     try writable(directory.appendingPathComponent(diskFile), bytes: diskBytes, maximum: diskBytes)
-    try writable(
-      directory.appendingPathComponent(QemuPlatformIdentityCodec.variablesFilename),
-      maximum: 1_048_576)
+    let variables = directory.appendingPathComponent(QemuPlatformIdentityCodec.variablesFilename)
+    try writable(variables, maximum: 1_048_576)
+    if secureBootEnabled {
+      try QemuWindowsSecureBoot.validateStore(read(variables, maximum: 1_048_576, mode: 0o600))
+    }
     let tpm = directory.appendingPathComponent(QemuPlatformIdentityCodec.tpmDirectory)
     _ = try self.directory(tpm)
     let names = Set(try FileManager.default.contentsOfDirectory(atPath: tpm.path))

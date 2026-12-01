@@ -17,7 +17,9 @@ import SwiftUI
     self.session = session
     nonce = session.creationDraftNonce
     self.resources = resources
-    _draft = StateObject(wrappedValue: WindowsCreationDraft(host: .current))
+    let draft = WindowsCreationDraft(host: .current)
+    draft.media = session.creationImage
+    _draft = StateObject(wrappedValue: draft)
   }
 
   var body: some View {
@@ -25,57 +27,26 @@ import SwiftUI
       VStack(spacing: 0) {
         ScrollView {
           VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .top, spacing: 16) {
-              VStack(alignment: .leading, spacing: 8) {
-                Text("New Windows VM").font(.largeTitle.weight(.semibold))
-                  .accessibilityAddTraits(.isHeader)
-                Text("Choose an image, a home for the VM and its hardware.")
-                  .font(.callout).vmSupportingText()
-              }
-              Spacer(minLength: 0)
-              VMGlassBadge(title: "Experimental", symbol: "flask")
-            }
-            VMContentCard("Name") {
-              TextField("VM name", text: $draft.name).accessibilityLabel("VM name")
-            }
-            VMContentCard("Installation") {
-              HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 5) {
-                  Text("Windows 11 ARM64 image").font(.callout.weight(.medium))
-                  Text(draft.media?.lastPathComponent ?? "Select your installation image")
-                    .font(.callout).vmSupportingText().lineLimit(2).truncationMode(.middle)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                Button("Choose ARM64 ISO…", systemImage: "opticaldisc") {
-                  session.chooseCreationDraftLocation(
-                    folder: false, title: "Choose your ARM64 Windows ISO", nonce: nonce
-                  ) { draft.media = $0 }
-                }.vmGlassControl()
-              }
-              Divider()
-              HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 5) {
-                  Text("Destination").font(.callout.weight(.medium))
-                  Text(draft.parent?.path ?? "Select a folder for the new VM")
-                    .font(.callout).vmSupportingText().lineLimit(2).truncationMode(.middle)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                Button("Choose destination…", systemImage: "folder") {
-                  session.chooseCreationDraftLocation(folder: true, nonce: nonce) {
-                    draft.parent = $0
-                  }
-                }.vmGlassControl()
-              }
-              Text("Use a Windows 11 ARM64 installation image with EFI boot support.")
-                .font(.caption).vmSupportingText()
-            }
+            Text("New VM").font(.largeTitle.weight(.semibold))
+              .accessibilityAddTraits(.isHeader)
+            VMCreationFilesView(
+              session: session, nonce: nonce, profile: .windows, name: $draft.name,
+              image: $draft.media, destination: $draft.parent)
             VMContentCard("Hardware & storage") {
+              LabeledContent("Disk capacity (GiB)") {
+                TextField("Disk capacity (GiB)", text: $draft.diskGiBText)
+                  .accessibilityLabel("Disk capacity in GiB").frame(width: 140)
+              }
               Text(
-                "\(draft.cpuCountText) CPUs · \(draft.memoryGiBText) GiB memory · \(draft.diskGiBText) GiB disk limit"
+                "Windows requires at least 64 GiB. The disk file grows as Windows writes data, up to the limit you choose."
               )
-              .font(.callout.weight(.medium))
-              Text(
-                "Recommended CPU and memory settings leave room for macOS. The disk uses space only as Windows writes data, up to the limit you choose."
-              )
-              .font(.callout).vmSupportingText()
+              .font(.caption).vmSupportingText()
+              // Zero suppresses only the growth advisory; preparation parses the raw text again.
+              CreationStorageCapacityView(
+                advisor: capacity, parent: draft.parent, diskGiB: draft.parsedDiskGiB ?? 0)
+              Divider()
+              Text("\(draft.cpuCountText) CPUs · \(draft.memoryGiBText) GiB memory")
+                .font(.callout.weight(.medium))
               DisclosureGroup("Customize hardware") {
                 LabeledContent("Virtual CPUs") {
                   TextField("CPUs", text: $draft.cpuCountText)
@@ -85,13 +56,7 @@ import SwiftUI
                   TextField("Memory (GiB)", text: $draft.memoryGiBText)
                     .accessibilityLabel("Memory in GiB").frame(width: 140)
                 }
-                LabeledContent("Disk capacity (GiB)") {
-                  TextField("Disk capacity (GiB)", text: $draft.diskGiBText)
-                    .accessibilityLabel("Disk capacity in GiB").frame(width: 140)
-                }
-                Text("Initial CPU and memory values are sized for this Mac and can be adjusted.")
-                  .font(.caption).vmSupportingText()
-                Text("Windows needs at least 2 virtual CPUs, 4 GiB memory and a 64 GiB disk.")
+                Text("Windows requires at least 2 virtual CPUs and 4 GiB of memory.")
                   .font(.caption).vmSupportingText()
               }
               if let message = draft.numericError(host: host) {
@@ -99,22 +64,18 @@ import SwiftUI
                   .font(.callout).fixedSize(horizontal: false, vertical: true)
                   .accessibilityLabel("Hardware input error: \(message)")
               }
-              // Zero suppresses only the growth advisory; preparation parses the raw text again.
-              CreationStorageCapacityView(
-                advisor: capacity, parent: draft.parent, diskGiB: draft.parsedDiskGiB ?? 0)
+              if resources.secureBootEnabled {
+                LabeledContent("Secure Boot", value: "Enabled")
+              }
             }
             VMContentCard("Networking") {
               Text("The new VM starts disconnected.").font(.callout)
               Text(
-                "Before starting Windows Setup, enable Shared networking and attach the driver disc from the VM’s Machine menu."
+                "For online Windows Setup, create the VM, then choose Networking Settings and Install Guest Tools from the Machine menu."
               )
               .font(.callout).vmSupportingText()
               WindowsSetupGuideButton().vmGlassControl()
             }
-            Text(
-              "Creation preserves existing VMs. An interrupted creation retains its new folder for inspection."
-            )
-            .font(.caption).vmSupportingText()
           }
           .textFieldStyle(.roundedBorder).controlSize(.large)
           .frame(maxWidth: 740, alignment: .leading).padding(28)

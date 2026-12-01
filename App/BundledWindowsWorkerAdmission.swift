@@ -60,8 +60,10 @@ enum BundledWindowsWorkerAdmission {
     let directories = try [bundleURL, macos, resources].map(BundledWorkerIO.directory)
     try signature(bundleURL, bundleIdentifier, false)
     let identifier = bundleIdentifier + ".worker"
-    let helper = try BundledWorkerIO.read(worker, mode: 0o500, maximum: 134_217_728, hashOnly: true)
-    let record = try BundledWorkerIO.read(descriptor, mode: 0o600, maximum: 1024, hashOnly: false)
+    let helper = try BundledWorkerIO.read(
+      worker, allowedModes: [0o500, 0o555], maximum: 134_217_728, hashOnly: true)
+    let record = try BundledWorkerIO.read(
+      descriptor, allowedModes: [0o600, 0o444], maximum: 1024, hashOnly: false)
     // Packaging writes these exact five sorted scalar fields. Comparing expected bytes
     // rejects duplicate/unknown fields and parser aliases without trusting a decoded graph.
     let expected = Data(
@@ -161,6 +163,7 @@ private enum BundledWorkerIO {
       guard lstat(path, &s) == 0, s.st_mode & S_IFMT == S_IFDIR,
         s.st_uid == 0 || s.st_uid == geteuid(),
         s.st_mode & 0o022 == 0
+          || (path == "/Applications" && s.st_uid == 0 && s.st_gid == 80 && s.st_mode & 0o002 == 0)
           || (path == "/private/tmp" && s.st_uid == 0 && s.st_mode & S_ISVTX != 0)
       else { throw bundledWorkerFailure() }
     }
@@ -171,7 +174,7 @@ private enum BundledWorkerIO {
     guard lstat(url.path, &s) == 0 else { throw bundledWorkerFailure() }
     return BundledWorkerFileState(s)
   }
-  static func read(_ url: URL, mode: mode_t, maximum: Int, hashOnly: Bool) throws
+  static func read(_ url: URL, allowedModes: Set<mode_t>, maximum: Int, hashOnly: Bool) throws
     -> (state: BundledWorkerFileState, sha256: String, data: Data)
   {
     let parent = url.deletingLastPathComponent()
@@ -188,7 +191,7 @@ private enum BundledWorkerIO {
     var before = stat()
     guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG,
       before.st_uid == 0 || before.st_uid == geteuid(), before.st_nlink == 1,
-      before.st_mode & 0o7777 == mode, before.st_size > 0, before.st_size <= maximum
+      allowedModes.contains(before.st_mode & 0o7777), before.st_size > 0, before.st_size <= maximum
     else { throw bundledWorkerFailure() }
     let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
     var count = 0

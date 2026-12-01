@@ -19,16 +19,23 @@ import VMStorage
 }
 
 @MainActor protocol DesktopHardwareSettingsUpdating {
-  func update(in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64)
+  func update(
+    in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64,
+    nestedVirtualization: Bool?
+  )
     async throws -> VMConfiguration
 }
 
 struct NativeDesktopHardwareSettings: DesktopHardwareSettingsUpdating {
-  func update(in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64)
+  func update(
+    in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64,
+    nestedVirtualization: Bool?
+  )
     async throws -> VMConfiguration
   {
     try await HardwareSettings().update(
-      in: directory, cpuCount: cpuCount, memoryBytes: memoryBytes, expected: expected
+      in: directory, cpuCount: cpuCount, memoryBytes: memoryBytes,
+      nestedVirtualization: nestedVirtualization, expected: expected
     ).configuration
   }
 }

@@ -3,7 +3,7 @@ import AppKit
 import BackendAPI
 
 enum VMLibraryNavigation: Equatable {
-  case newWindows, newLinux, open
+  case newVM, open
 }
 
 /// A picker result belongs to the owner and draft/selection that opened it.

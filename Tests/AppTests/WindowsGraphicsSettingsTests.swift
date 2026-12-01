@@ -6,13 +6,19 @@ import Testing
 @testable import MacOpenVMApp
 
 @Suite struct WindowsGraphicsSettingsTests {
-  @Test func nativeDisplayPresetPreservesRefreshAndRejectsInvalidSizesAtomically() throws {
+  @Test func nativeDisplayPresetPreservesRefreshAndGPUMemoryAndRejectsInvalidSizesAtomically()
+    throws
+  {
     var draft = WindowsGraphicsSettingsDraft(
-      settings: WindowsGraphicsSettings(mode: .accelerated, refreshRate: .hz120))
+      settings: WindowsGraphicsSettings(
+        mode: .accelerated, refreshRate: .hz120, gpuMemory: .eightGiB))
     try draft.matchDisplay(PixelSize(width: 3456, height: 2168))
     let matched = try draft.prepared(canUse120: true)
     #expect(matched.initialWidth == 3456 && matched.initialHeight == 2168)
     #expect(matched.refreshRate == .hz120 && matched.mode == .accelerated)
+    #expect(
+      try matched.reviewedAcceleratedDisplay(hostMaximumFramesPerSecond: 120)?.hostWindow
+        == .eightGiB)
     let saved = draft
     for size in [PixelSize(width: 0, height: 0), PixelSize(width: 8192, height: 8192)] {
       #expect(throws: (any Error).self) { try draft.matchDisplay(size) }
@@ -42,7 +48,8 @@ import Testing
 
   @Test func basicDisplayIgnoresInvalidAcceleratedFieldsAndReturnsConservativeDefaults() throws {
     let settings = WindowsGraphicsSettings(
-      mode: .basic, initialWidth: -1, initialHeight: Int.max, refreshRate: .hz120)
+      mode: .basic, initialWidth: -1, initialHeight: Int.max, refreshRate: .hz120,
+      gpuMemory: .eightGiB)
     #expect(try settings.validated(canUse120: false) == WindowsGraphicsSettings())
     #expect(try settings.reviewedInitialDisplay(hostMaximumFramesPerSecond: 0) == nil)
     #expect(try settings.reviewedAcceleratedDisplay(hostMaximumFramesPerSecond: nil) == nil)

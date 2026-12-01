@@ -1,0 +1,258 @@
+--- a/src/neptune/npt_context.c
++++ b/src/neptune/npt_context.c
+@@ -925,7 +925,8 @@
+       w->release = d;
+       w->seqno = wait[i].seqno;
+       atomic_fetch_add_explicit(&d->pending, 1, memory_order_relaxed);
+-      npt_ring_watch_add(r, w);
++      if (!npt_ring_watch_add(r, w))
++         npt_context_deferred_release_settle(ctx, d);
+    }
+    mtx_unlock(&ctx->ring_mutex);
+ 
+@@ -1173,16 +1174,8 @@
+                                  uint64_t ring_id,
+                                  uint32_t ring_seqno)
+ {
+-   /* Steady-state fast path skips the per-command mutex.  Writers
+-    * publish .id under the mutex with release semantics; an acquire
+-    * load returning 0 or a different ring_id means there is nothing
+-    * to signal.  The wait path re-checks the ring head after setting
+-    * .id, so a wakeup racing with a setter falls through to the
+-    * producer's next call. */
+-   if (likely(atomic_load_explicit(&ctx->wait_ring.id,
+-                                   memory_order_acquire) != ring_id))
+-      return;
+-
++   /* The decode loop has observed a waiting context.  Recheck under
++    * the mutex in case a previous wake already satisfied it. */
+    mtx_lock(&ctx->wait_ring.mutex);
+    if (ctx->wait_ring.id == ring_id &&
+        npt_seqno_ge(ring_seqno, ctx->wait_ring.seqno))
+@@ -1195,10 +1188,8 @@
+                                 uint64_t ring_id,
+                                 uint32_t *out_seqno)
+ {
+-   /* Same lockless check as on_ring_seqno_update: .id is published
+-    * under the mutex with release semantics, so an acquire load that
+-    * names another ring, or none, needs no lock.  Only a ring that is
+-    * being waited on takes the mutex to read the seqno. */
++   /* Only a ring that is being waited on takes the mutex to read the
++    * seqno.  This check detects impossible waits on an idle ring. */
+    if (likely(atomic_load_explicit(&ctx->wait_ring.id,
+                                    memory_order_acquire) != ring_id))
+       return false;
+@@ -1357,19 +1348,18 @@
+    bool ok = true;
+ 
+    mtx_lock(&ctx->wait_ring.mutex);
+-   /* Release-store so the producer's lockless acquire-load in
+-    * on_ring_seqno_update sees this assignment before any subsequent
+-    * cmd-publish + on_ring_seqno_update races to wake us. */
++   /* Publish before checking head so the decode loop sees us if its
++    * head store comes later in the sequentially consistent order. */
++   ctx->wait_ring.seqno = ring_seqno;
+    atomic_store_explicit(&ctx->wait_ring.id, ring->id,
+-                         memory_order_release);
+-   ctx->wait_ring.seqno = ring_seqno;
++                         memory_order_seq_cst);
+    while (!ctx->cs_fatal_error && ok &&
+           !npt_seqno_ge(npt_ring_load_head(ring), ring_seqno)) {
+       ok = cnd_wait(&ctx->wait_ring.cond, &ctx->wait_ring.mutex) ==
+            thrd_success;
+    }
+    atomic_store_explicit(&ctx->wait_ring.id, (uint64_t)0,
+-                         memory_order_release);
++                         memory_order_seq_cst);
+    mtx_unlock(&ctx->wait_ring.mutex);
+ 
+    return ok;
+--- a/src/neptune/npt_feedback.c
++++ b/src/neptune/npt_feedback.c
+@@ -233,21 +233,6 @@
+                             struct npt_feedback_entry *entry);
+ 
+ void
+-npt_feedback_poll(struct npt_context *ctx, uint32_t *skip)
+-{
+-   if (!ctx)
+-      return;
+-   /* Amortize the deadline check; see NPT_FEEDBACK_POLL_CHECK_EVERY. */
+-   if (*skip) {
+-      (*skip)--;
+-      return;
+-   }
+-   *skip = NPT_FEEDBACK_POLL_CHECK_EVERY - 1;
+-
+-   npt_feedback_poll_interval(ctx, NPT_FEEDBACK_POLL_INTERVAL_NS);
+-}
+-
+-void
+ npt_feedback_poll_interval(struct npt_context *ctx, uint64_t min_interval_ns)
+ {
+    if (!ctx)
+--- a/src/neptune/npt_feedback.h
++++ b/src/neptune/npt_feedback.h
+@@ -191,18 +191,25 @@
+  * stays exact. */
+ #define NPT_FEEDBACK_POLL_CHECK_EVERY 32u
+ 
+-/* Poll all pending entries (rate-limited internally).  Called from the
+- * dispatch loop between commands; no-op on an empty pending list, and
++/* Poll all pending entries, with an explicit rate limit. */
++void npt_feedback_poll_interval(struct npt_context *ctx,
++                                uint64_t min_interval_ns);
++
++/* Called between commands.  No-op on an empty pending list, and
+  * only checks the deadline every NPT_FEEDBACK_POLL_CHECK_EVERY calls.
+  * `skip` is the CALLER's (per-ring) countdown; a context-wide counter
+  * would be a shared cache line written by every ring thread on every
+  * command. */
+-void npt_feedback_poll(struct npt_context *ctx, uint32_t *skip);
+-
+-/* Same, but with an explicit rate-limit -- the ring thread's idle loop
+- * passes NPT_FEEDBACK_POLL_IDLE_INTERVAL_NS. */
+-void npt_feedback_poll_interval(struct npt_context *ctx,
+-                                uint64_t min_interval_ns);
++static inline void
++npt_feedback_poll(struct npt_context *ctx, uint32_t *skip)
++{
++   if (*skip) {
++      (*skip)--;
++      return;
++   }
++   *skip = NPT_FEEDBACK_POLL_CHECK_EVERY - 1;
++   npt_feedback_poll_interval(ctx, NPT_FEEDBACK_POLL_INTERVAL_NS);
++}
+ 
+ /* ================================================================== */
+ /* Query feedback                                                      */
+--- a/src/neptune/npt_ring.c
++++ b/src/neptune/npt_ring.c
+@@ -97,7 +97,7 @@
+ static void
+ npt_ring_store_head(struct npt_ring *ring, uint32_t ring_head)
+ {
+-   atomic_store_explicit(ring->control.head, ring_head, memory_order_release);
++   atomic_store_explicit(ring->control.head, ring_head, memory_order_seq_cst);
+ }
+ 
+ static void
+@@ -348,24 +348,24 @@
+       const uint32_t cur_ring_head = ring_head + (dec->cur - buffer);
+       npt_ring_store_head(ring, cur_ring_head);
+ 
+-      /* Dekker pairing with npt_ring_wait_peer_seqno: it registers as
+-       * a waiter, fences, then reads the head; this side publishes the
+-       * head, fences, then reads the waiter count.  One of the two
+-       * always sees the other, so a waiter never sleeps on a head that
+-       * was published without a broadcast. */
+-      atomic_thread_fence(memory_order_seq_cst);
++      /* Each waiter registers before reading head.  Put its registration
++       * and the two sides' loads in the same sequentially consistent order
++       * as the head store, so either the waiter sees progress or we see
++       * the waiter.  On ARM64 this needs no separate full barrier. */
+       if (unlikely(atomic_load_explicit(&ring->peer_waiters,
+-                                        memory_order_acquire)) &&
++                                        memory_order_seq_cst)) &&
+           npt_seqno_ge(cur_ring_head,
+                        atomic_load_explicit(&ring->peer_wake_at,
+                                             memory_order_relaxed)))
+          npt_ring_wake(ring);
+ 
+       if (unlikely(atomic_load_explicit(&ring->watch_pending,
+-                                        memory_order_relaxed)))
++                                        memory_order_seq_cst)))
+          npt_ring_settle_watches(ring, cur_ring_head);
+ 
+-      npt_context_on_ring_seqno_update(ring->context, ring->id, cur_ring_head);
++      if (unlikely(atomic_load_explicit(&ring->context->wait_ring.id,
++                                        memory_order_seq_cst) == ring->id))
++         npt_context_on_ring_seqno_update(ring->context, ring->id, cur_ring_head);
+ 
+       /* A sustained batch keeps the ring busy for seconds at a time, so
+        * publishing feedback only once the ring drains would freeze the
+@@ -698,8 +698,7 @@
+     * wait.  The count must then be visible to the loop before this
+     * thread reads the head it might already have published; the loop
+     * pairs the same way (publish head, then read the count). */
+-   atomic_fetch_add_explicit(&target->peer_waiters, 1, memory_order_release);
+-   atomic_thread_fence(memory_order_seq_cst);
++   atomic_fetch_add_explicit(&target->peer_waiters, 1, memory_order_seq_cst);
+    while (!npt_seqno_ge(npt_ring_load_head(target), seqno) &&
+           target->started && self->started && !ctx->cs_fatal_error) {
+       npt_ring_cond_wait_ns(target, 10ull * 1000 * 1000);
+@@ -714,7 +713,7 @@
+    }
+    list_del(&wait.head);
+    npt_ring_update_peer_wake_at(target);
+-   atomic_fetch_sub_explicit(&target->peer_waiters, 1, memory_order_relaxed);
++   atomic_fetch_sub_explicit(&target->peer_waiters, 1, memory_order_seq_cst);
+    mtx_unlock(&target->mutex);
+    atomic_fetch_sub_explicit(&target->peer_pins, 1, memory_order_release);
+ }
+@@ -733,13 +732,18 @@
+    atomic_store_explicit(&ring->peer_wake_at, min, memory_order_relaxed);
+ }
+ 
+-void
++bool
+ npt_ring_watch_add(struct npt_ring *ring, struct npt_ring_watch *watch)
+ {
+    mtx_lock(&ring->watch_mutex);
+-   list_addtail(&watch->head, &ring->watch);
+-   atomic_store_explicit(&ring->watch_pending, true, memory_order_release);
++   atomic_store_explicit(&ring->watch_pending, true, memory_order_seq_cst);
++   const bool pending = !npt_seqno_ge(npt_ring_load_head(ring), watch->seqno);
++   if (pending)
++      list_addtail(&watch->head, &ring->watch);
++   else if (list_is_empty(&ring->watch))
++      atomic_store_explicit(&ring->watch_pending, false, memory_order_seq_cst);
+    mtx_unlock(&ring->watch_mutex);
++   return pending;
+ }
+ 
+ /* Move every watch whose position `head` has reached (all of them when
+@@ -757,7 +761,7 @@
+    }
+    if (list_is_empty(&ring->watch))
+       atomic_store_explicit(&ring->watch_pending, false,
+-                            memory_order_relaxed);
++                            memory_order_seq_cst);
+    mtx_unlock(&ring->watch_mutex);
+ }
+ 
+--- a/src/neptune/npt_ring.h
++++ b/src/neptune/npt_ring.h
+@@ -113,8 +113,8 @@
+ 
+    /* Ring threads blocked in npt_ring_wait_peer_seqno on THIS ring's
+     * decode position, and the lowest position any of them waits for.
+-    * The decode loop reads both (relaxed, ring-private line) after every
+-    * head publish and only takes ring->mutex to broadcast once the head
++    * The decode loop checks the count after every head publish and only
++    * takes ring->mutex to broadcast once the head
+     * reaches that position, so an unwatched ring pays one load per
+     * command and a watched one one broadcast per satisfied wait.  The
+     * list is guarded by ring->mutex. */
+@@ -219,7 +219,7 @@
+ static inline uint32_t
+ npt_ring_load_head(const struct npt_ring *ring)
+ {
+-   return atomic_load_explicit(ring->control.head, memory_order_acquire);
++   return atomic_load_explicit(ring->control.head, memory_order_seq_cst);
+ }
+ 
+ static inline uint32_t
+@@ -257,8 +257,9 @@
+                          uint64_t target_id, uint32_t seqno);
+ 
+ /* Register a deferred-release watch on `ring` (caller holds
+- * ctx->ring_mutex, which keeps the ring alive). */
+-void
++ * ctx->ring_mutex, which keeps the ring alive).  False if the ring
++ * has already passed the requested position. */
++bool
+ npt_ring_watch_add(struct npt_ring *ring, struct npt_ring_watch *watch);
+ 
+ /* Settle the watches `head` has reached; called by the decode loop. */

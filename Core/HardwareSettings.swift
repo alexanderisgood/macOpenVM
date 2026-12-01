@@ -13,7 +13,7 @@ package protocol HardwareSettingsStore: Sendable {
   func readMetadata(at url: URL, limit: Int) async throws -> Data
   func commitHardwareConfiguration(
     in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64,
-    host: HostResources, backupID: UUID, lock: VMLock
+    nestedVirtualization: Bool?, host: HostResources, backupID: UUID, lock: VMLock
   ) async throws -> String?
 }
 
@@ -35,7 +35,7 @@ public struct HardwareSettings: Sendable {
   }
 
   public func update(
-    in directory: URL, cpuCount: Int, memoryBytes: UInt64,
+    in directory: URL, cpuCount: Int, memoryBytes: UInt64, nestedVirtualization: Bool? = nil,
     expected: VMConfiguration? = nil, host: HostResources = .current
   ) async throws -> HardwareSettingsResult {
     guard directory.isFileURL,
@@ -55,6 +55,9 @@ public struct HardwareSettings: Sendable {
     var replacement = baseline
     replacement.cpuCount = cpuCount
     replacement.memoryBytes = memoryBytes
+    if let nestedVirtualization, nestedVirtualization != (baseline.nestedVirtualization ?? false) {
+      replacement.nestedVirtualization = nestedVirtualization
+    }
     // Validate the proposed resources even if the old allocation exceeds this host's capacity.
     try ConfigurationValidator.validate(replacement, host: host)
     let lock = try VMLock(directory: directory, expectedVMID: baseline.id)
@@ -62,7 +65,8 @@ public struct HardwareSettings: Sendable {
     do {
       let backup = try await files.commitHardwareConfiguration(
         in: directory, expected: baseline, cpuCount: cpuCount, memoryBytes: memoryBytes,
-        host: host, backupID: backupID(), lock: lock)
+        nestedVirtualization: replacement.nestedVirtualization, host: host, backupID: backupID(),
+        lock: lock)
       return .init(configuration: replacement, changed: backup != nil, backupFile: backup)
     } catch is CancellationError { throw CancellationError() } catch {
       throw VMError(

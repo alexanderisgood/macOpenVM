@@ -3,8 +3,7 @@ import BackendAPI
 import Darwin
 import Foundation
 
-/// File-only preparation for the reviewed experimental Windows profile. This does
-/// not launch QEMU/swtpm, enroll firmware trust, generate keys, or change readiness.
+/// File-only preparation for the reviewed Windows profile, including its initial variable store.
 @MainActor public struct QemuCreationPlatform: VMCreationPlatform {
   public let backend = BackendID.qemuHVF
   public let resources: ReviewedQemuCreationResources
@@ -25,7 +24,8 @@ import Foundation
   public func validateHost(for configuration: VMConfiguration) throws {
     try Self.validateConfiguration(
       configuration, host: hostOverride ?? .current,
-      operatingSystemMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+      operatingSystemMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+      requiredHostMajorVersion: resources.requiredHostMajorVersion)
     try resources.verifyResourceFiles()
     // This file-only seam does not establish executable architecture, an actual
     // QEMU Hypervisor entitlement, dependency closure or launch authority. Those
@@ -46,9 +46,10 @@ import Foundation
   }
 
   static func validateConfiguration(
-    _ configuration: VMConfiguration, host: HostResources, operatingSystemMajor: Int
+    _ configuration: VMConfiguration, host: HostResources, operatingSystemMajor: Int,
+    requiredHostMajorVersion: Int = ReviewedQemuCreationResources.minimumHostMajorVersion
   ) throws {
-    guard operatingSystemMajor >= ReviewedQemuCreationResources.minimumHostMajorVersion else {
+    guard operatingSystemMajor >= requiredHostMajorVersion else {
       throw qemuCreationFailure(.unsupported)
     }
     try ConfigurationValidator.validate(configuration, host: host)
@@ -74,7 +75,8 @@ enum QemuCreationIdentityIO {
     configuration: VMConfiguration, in directory: URL, variables: Data, record: Data
   ) throws {
     guard QemuCreationLocalPath.isValid(directory, maximumBytes: 4096),
-      variables.isEmpty, record.count <= QemuPlatformIdentityCodec.maximumBytes
+      variables.isEmpty || QemuWindowsSecureBoot.matchesSeed(variables),
+      record.count <= QemuPlatformIdentityCodec.maximumBytes
     else { throw qemuCreationFailure(.invalidConfiguration) }
     let anchor = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
     guard anchor >= 0 else { throw qemuCreationFailure(.storage) }

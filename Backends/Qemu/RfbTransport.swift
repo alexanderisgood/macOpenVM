@@ -17,7 +17,7 @@ final class RfbTransport: @unchecked Sendable {
   private let socketURL: URL
   private let expectedIdentity: RFBEndpointIdentity?
   private let timeout: Duration
-  private let queue = DispatchQueue(label: "local.macOpenVM.rfb", qos: .userInitiated)
+  private let queue = DispatchQueue(label: "local.macOpenVM.rfb", qos: .userInteractive)
   private let lock = NSLock()
   private var descriptor: Int32 = -1
   private var closed = false
@@ -34,6 +34,7 @@ final class RfbTransport: @unchecked Sendable {
   private var pendingWasPrefetch: Bool { requests.first == true }
   private let prefetchFrames: Bool
   private let prefetchAfterHeader: Bool
+  private let qemuDesktopResizeNotifications: Bool
   private var prefetchStarted = false
   private var discardPendingPrefetch = false
   private var readyFrame: RFBFrame?
@@ -59,7 +60,8 @@ final class RfbTransport: @unchecked Sendable {
 
   init(
     socketURL: URL, expectedIdentity: RFBEndpointIdentity?, timeout: Duration, epoch: UUID,
-    prefetchFrames: Bool = false, prefetchAfterHeader: Bool = false
+    prefetchFrames: Bool = false, prefetchAfterHeader: Bool = false,
+    qemuDesktopResizeNotifications: Bool = false
   ) {
     self.socketURL = socketURL
     self.expectedIdentity = expectedIdentity
@@ -67,6 +69,7 @@ final class RfbTransport: @unchecked Sendable {
     self.epoch = epoch
     self.prefetchFrames = prefetchFrames
     self.prefetchAfterHeader = prefetchFrames && prefetchAfterHeader
+    self.qemuDesktopResizeNotifications = qemuDesktopResizeNotifications
   }
   deinit { if descriptor >= 0 { Darwin.close(descriptor) } }
 
@@ -421,6 +424,14 @@ final class RfbTransport: @unchecked Sendable {
             try checkMessageDeadline()
             clearMessageDeadline()
             if resized { readyFrame = nil }
+            // QEMU sends DesktopSize separately during a display switch and
+            // preserves or requeues the outstanding pixel job. Issuing a
+            // replacement request here can provoke two pixel replies.
+            if qemuDesktopResizeNotifications && decoder.completedStandaloneResize {
+              incompleteUpdates += 1
+              guard incompleteUpdates <= 16 else { throw RFBClientError.limitExceeded }
+              continue
+            }
             if !requestPending {
               guard resized else { throw RFBClientError.unexpectedMessage }
               continue

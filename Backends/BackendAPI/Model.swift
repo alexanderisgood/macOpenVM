@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-macOpenVM-Source-1.0
 import Foundation
+#if arch(arm64)
+  import Hypervisor
+#endif
 
 public enum GuestOS: String, Codable, Sendable { case linux, windows11 }
 public enum GuestArchitecture: String, Codable, Sendable {
@@ -27,6 +30,8 @@ public struct VMConfiguration: Codable, Equatable, Sendable {
   public var guest: GuestOS
   public var architecture: GuestArchitecture = .arm64
   public var backend: BackendID
+  /// Missing in older registrations. Only true exposes guest EL2.
+  public var nestedVirtualization: Bool?
   public var cpuCount: Int
   public var memoryBytes: UInt64
   public var diskBytes: UInt64
@@ -66,7 +71,12 @@ public struct HostResources: Sendable {
   public let cpuCount: Int
   public let memoryBytes: UInt64
   public let architecture: GuestArchitecture
-  public init(cpuCount: Int, memoryBytes: UInt64, architecture: GuestArchitecture = .arm64) {
+  public let supportsNestedVirtualization: Bool
+  public init(
+    cpuCount: Int, memoryBytes: UInt64, architecture: GuestArchitecture = .arm64,
+    supportsNestedVirtualization: Bool = false
+  ) {
+    self.supportsNestedVirtualization = supportsNestedVirtualization
     self.cpuCount = cpuCount
     self.memoryBytes = memoryBytes
     self.architecture = architecture
@@ -88,6 +98,16 @@ public struct HostResources: Sendable {
     return max(2, min(12, logicalCPUs - hostBudget))
   }
 
+  private static let hvfSupportsEL2: Bool = {
+    #if arch(arm64)
+      if #available(macOS 15, *) {
+        var supported = false
+        return hv_vm_config_get_el2_supported(&supported) == HV_SUCCESS && supported
+      }
+    #endif
+    return false
+  }()
+
   public static var current: HostResources {
     #if arch(arm64)
       let architecture = GuestArchitecture.arm64
@@ -96,7 +116,8 @@ public struct HostResources: Sendable {
     #endif
     return HostResources(
       cpuCount: ProcessInfo.processInfo.activeProcessorCount,
-      memoryBytes: ProcessInfo.processInfo.physicalMemory, architecture: architecture)
+      memoryBytes: ProcessInfo.processInfo.physicalMemory, architecture: architecture,
+      supportsNestedVirtualization: hvfSupportsEL2)
   }
 }
 
@@ -178,6 +199,16 @@ public enum ConfigurationValidator {
     if c.boot == .linuxKernel {
       guard c.guest == .linux, c.kernel != nil else {
         try reject("Direct kernel boot requires a Linux kernel.")
+      }
+    }
+    if c.nestedVirtualization == true {
+      guard c.guest == .windows11, c.backend == .qemuHVF else {
+        try reject("Nested virtualization is available for Windows 11 ARM64 on HVF.")
+      }
+      if host?.supportsNestedVirtualization == false {
+        throw VMError(
+          .unsupported, "HVF cannot expose guest EL2 on this Mac.",
+          recovery: "Turn off nested virtualization in the stopped VM’s hardware settings.")
       }
     }
     if c.guest == .windows11 {

@@ -1,0 +1,61 @@
+--- a/src/util/simple_mtx.h
++++ b/src/util/simple_mtx.h
+@@ -52,6 +52,7 @@
+ 
+ #ifndef __OPENCL_VERSION__
+ 
++#include <stdbool.h>
+ #include "util/futex.h"
+ #include "util/macros.h"
+ #include "util/u_call_once.h"
+@@ -122,6 +123,18 @@
+    HG(ANNOTATE_RWLOCK_ACQUIRED(mtx, 1));
+ }
+ 
++static inline bool
++simple_mtx_trylock(simple_mtx_t *mtx)
++{
++   const int64_t previous = p_atomic_cmpxchg(&mtx->val, 0, 1);
++   assert(previous != _SIMPLE_MTX_INVALID_VALUE);
++   if (previous != 0)
++      return false;
++
++   HG(ANNOTATE_RWLOCK_ACQUIRED(mtx, 1));
++   return true;
++}
++
+ static inline void
+ simple_mtx_unlock(simple_mtx_t *mtx)
+ {
+@@ -174,6 +187,13 @@
+ {
+    _simple_mtx_init_with_once(mtx);
+    mtx_lock(&mtx->mtx);
++}
++
++static inline bool
++simple_mtx_trylock(simple_mtx_t *mtx)
++{
++   _simple_mtx_init_with_once(mtx);
++   return mtx_trylock(&mtx->mtx) == thrd_success;
+ }
+ 
+ static inline void
+--- a/src/virtio/vulkan/vn_wsi.c
++++ b/src/virtio/vulkan/vn_wsi.c
+@@ -876,7 +876,14 @@
+    struct vn_swapchain *chain =
+       vn_wsi_chain_lookup(dev, pAcquireInfo->swapchain);
+ 
+-   simple_mtx_lock(&chain->acquire_mutex);
++   /* The asynchronous present worker can own the swapchain while waiting
++    * for GPU work. A zero-timeout acquire returns when that lock is busy. */
++   if (pAcquireInfo->timeout == 0) {
++      if (!simple_mtx_trylock(&chain->acquire_mutex))
++         return VK_NOT_READY;
++   } else {
++      simple_mtx_lock(&chain->acquire_mutex);
++   }
+    result = wsi_common_acquire_next_image2(&dev->physical_device->wsi_device,
+                                            device, pAcquireInfo, pImageIndex);
+    simple_mtx_unlock(&chain->acquire_mutex);

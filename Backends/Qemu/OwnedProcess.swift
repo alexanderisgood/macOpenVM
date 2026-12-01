@@ -15,6 +15,10 @@ public actor OwnedProcess {
     public let memoryLimitBytes: Int
     public let logLimitBytes: Int
     public let environment: [String: String]
+    // The verified registered plan can associate its bundled QEMU with its
+    // sibling renderer. Ordinary child configurations cannot supply overrides.
+    var bundledRendererDirectory: URL?
+    var bundledVulkanICD: URL?
     /// The caller retains each valid source descriptor until launch returns.
     public let inheritedDescriptors: [LeaseSpawn.DescriptorMapping]
 
@@ -374,6 +378,31 @@ public actor OwnedProcess {
     }
     var result = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"]
     for (key, value) in configuration.environment { result[key] = value }
+    if let renderer = configuration.bundledRendererDirectory {
+      let qemu = renderer.appendingPathComponent("qemu-system-aarch64")
+      let server = renderer.appendingPathComponent("virgl_render_server")
+      let dxmt = renderer.appendingPathComponent("libdxmt-native.dylib")
+      guard qemu == configuration.executable, Self.isLocalAbsolute(server),
+        Self.isLocalAbsolute(dxmt)
+      else {
+        throw Self.failure(.invalidConfiguration, "The bundled renderer location is invalid.")
+      }
+      result["RENDER_SERVER_EXEC_PATH"] = server.path
+      result["NPT_BACKEND"] = "dxmt"
+      result["NPT_D3D11_LIBRARY_PATH"] = dxmt.path
+      result["NPT_DXGI_LIBRARY_PATH"] = dxmt.path
+      result["NPT_D3D12_LIBRARY_PATH"] = dxmt.path
+    }
+    if let icd = configuration.bundledVulkanICD {
+      guard let directory = configuration.bundledRendererDirectory,
+        icd == directory.appendingPathComponent(BundledWindowsVulkan.icdName),
+        Self.isLocalAbsolute(icd), !icd.path.contains(":")
+      else {
+        throw Self.failure(.invalidConfiguration, "The bundled Vulkan driver location is invalid.")
+      }
+      result["VK_DRIVER_FILES"] = icd.path
+      result["VK_LOADER_LAYERS_DISABLE"] = "~all~"
+    }
     return result
   }
 

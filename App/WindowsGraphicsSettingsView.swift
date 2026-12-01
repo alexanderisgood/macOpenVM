@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-macOpenVM-Source-1.0
 import BackendAPI
+import Qemu
 import SwiftUI
 
 @MainActor private final class WindowsGraphicsSettingsEditor: ObservableObject {
@@ -86,6 +87,19 @@ import SwiftUI
             }
             if editor.value.settings.mode == .accelerated {
               acceleratedSettings
+              VMContentCard("GPU memory") {
+                Picker("Size", selection: $editor.value.settings.gpuMemory) {
+                  ForEach(ReviewedQemuAcceleratedDisplay.HostWindow.allCases, id: \.self) { size in
+                    Text("\(size.gibibytes) GiB").tag(size)
+                  }
+                }
+                .accessibilityLabel("Virtual GPU memory")
+                .accessibilityIdentifier("windows-graphics-memory")
+                Text(
+                  "Sets the GPU memory window Windows sees at its next start. Graphics allocations use the Mac’s unified memory."
+                )
+                .font(.callout).vmSupportingText()
+              }
               VMContentCard("Driver setup") {
                 Text(
                   "This graphics option currently uses English (UK) keyboard mapping and experimental audio playback."

@@ -49,6 +49,17 @@ import SwiftUI
           Text("Leave at least two CPUs and half of the memory available to your Mac.")
             .font(.caption).vmSupportingText()
           if configuration.guest == .windows11 {
+            Toggle(
+              "Nested virtualization for Memory Integrity (experimental)",
+              isOn: $draft.nestedVirtualization
+            )
+            .disabled(!host.supportsNestedVirtualization && !draft.nestedVirtualization)
+            Text(
+              host.supportsNestedVirtualization
+                ? "HVF can expose nested virtualization. After enabling Memory Integrity in Windows Security and restarting, verify that Windows reports it running."
+                : "HVF cannot expose nested virtualization on this Mac."
+            )
+            .font(.caption).vmSupportingText()
             Button("Use recommended allocation") {
               let recommendation = host.recommendedWindowsHardware
               draft.cpuCountText = String(recommendation.cpuCount)
@@ -93,7 +104,9 @@ import SwiftUI
   private func save() {
     do {
       let prepared = try draft.prepared(host: host)
-      session.saveHardware(cpuCount: prepared.cpuCount, memoryBytes: prepared.memoryBytes)
+      session.saveHardware(
+        cpuCount: prepared.cpuCount, memoryBytes: prepared.memoryBytes,
+        nestedVirtualization: draft.nestedVirtualization)
     } catch {
       session.hardwareError =
         (error as? VMError)?.errorDescription ?? "Review the VM hardware settings."

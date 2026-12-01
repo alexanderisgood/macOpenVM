@@ -3,6 +3,7 @@ import AppKit
 import BackendAPI
 import Darwin
 import Foundation
+import QuartzCore
 import SharedFrameFixture
 import SharedFrameWire
 import Testing
@@ -244,6 +245,7 @@ private func sharedSend(_ fd: Int32, _ bytes: [UInt8], descriptors: [Int32], fra
 }
 private func withSharedPeer(
   _ script: @escaping @Sendable (Int32) throws -> Void,
+  isolation: isolated (any Actor)? = #isolation,
   body: (SharedFrameClient) async throws -> Void
 ) async throws {
   let peer = try RfbPeer(script)
@@ -300,6 +302,7 @@ private func sharedAssemblyPeerEvent(_ fd: Int32) throws {
     secondWindow.contentView = nil
   }
   let copied = DispatchSemaphore(value: 0)
+  let sendProgress = DispatchSemaphore(value: 0)
   let page = Int(getpagesize())
   let bytes = ((64 * 64 * 4 + page - 1) / page) * page
   let wire = try RfbPeer { fd in
@@ -319,6 +322,17 @@ private func sharedAssemblyPeerEvent(_ fd: Int32) throws {
     guard try rfbRead(fd, 80) == sharedKind(frame, 4) else { throw RfbPeerError.wire }
     guard try rfbRead(fd, 80) == sharedWire(5) else { throw RfbPeerError.wire }
     copied.signal()
+    if transition == "input-progress" {
+      guard sharedWaitForCopiedFrame(sendProgress) else { throw RfbPeerError.timeout }
+      let next = sharedWire(
+        3, sequence: 2, generation: 2, width: 64, height: 64, stride: 256,
+        bytes: UInt32(bytes), slot: 1, format: 1, sent: 124)
+      try rfbWrite(fd, next)
+      guard try rfbRead(fd, 80) == sharedKind(next, 4),
+        try rfbRead(fd, 80) == sharedWire(5)
+      else { throw RfbPeerError.wire }
+      copied.signal()
+    }
     // No further frame or pixel damage is sent. Only controller replacement or
     // explicit fixture cleanup can wake this quiet stream. No synthetic ACK is valid.
     var item = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
@@ -326,15 +340,22 @@ private func sharedAssemblyPeerEvent(_ fd: Int32) throws {
     try rfbExpectClosed(fd)
   }
   defer { wire.remove() }
-  // This input actor is an immutable connection-epoch witness, not a connected
-  // RFB server or a bypass of human-input admission. Only the SHM wire is used.
-  let peer = RFBClient(socketURL: wire.socketURL, expectedIdentity: try sharedIdentity(wire))
+  let rasterWire = transition == "input" ? try rfbActivationRefreshPeer() : nil
+  defer { rasterWire?.remove() }
+  let inputWire = rasterWire ?? wire
+  let peer = RFBClient(
+    socketURL: inputWire.socketURL, expectedIdentity: try sharedIdentity(inputWire))
   let stream = SharedFrameClient(
     socketURL: wire.socketURL, expectedIdentity: try sharedIdentity(wire),
     connectionEpoch: peer.connectionEpoch)
   let session = RfbLabSession()
   var work: Task<Void, Never>?
   do {
+    if rasterWire != nil {
+      try await peer.connect()
+      let initial = try await peer.nextFrame()
+      #expect(initial.sequence == 1 && initial.rgbaData.first == 0)
+    }
     work = try session.startSharedReplacementForValidation(
       peer: peer, stream: stream,
       raster: RFBFrame(
@@ -347,14 +368,29 @@ private func sharedAssemblyPeerEvent(_ fd: Int32) throws {
     guard acknowledged else { throw RfbPeerError.timeout }
     let active = session.sharedReplacementStateForValidation()
     #expect(active.sharedSequence == 1 && active.sharedActive && !active.finished)
-    if transition == "same-view" {
+    if transition == "input-progress" {
+      session.checkDisplayAfterInput(on: peer)
+      sendProgress.signal()
+      let advanced = await Task.detached { sharedWaitForCopiedFrame(copied) }.value
+      guard advanced else { throw RfbPeerError.timeout }
+      try await Task.sleep(for: .milliseconds(600))
+      let healthy = session.sharedReplacementStateForValidation()
+      #expect(healthy.sharedActive && !healthy.finished && healthy.sharedSequence == 2)
+      #expect(session.sharedReplacementRequestForValidation().incremental)
+    } else if transition == "same-view" {
       session.attach(first)
       await Task.yield()
       let unchanged = session.sharedReplacementStateForValidation()
       #expect(unchanged.sharedActive && !unchanged.replacementPending && !unchanged.finished)
     } else {
-      if transition == "detached" { session.detach(first) }
-      session.attach(second)
+      if transition == "input" {
+        try await peer.sendKey(keySym: 0xff0d, down: true)
+        try await peer.sendKey(keySym: 0xff0d, down: false)
+        session.checkDisplayAfterInput(on: peer)
+      } else {
+        if transition == "detached" { session.detach(first) }
+        session.attach(second)
+      }
       if transition == "round-trip" { session.attach(first) }
       if transition == "disconnect" {
         await session.disconnectDisplay()
@@ -377,6 +413,12 @@ private func sharedAssemblyPeerEvent(_ fd: Int32) throws {
         // it never relabels that raster or copied SHM bytes as a new receipt.
         let request = session.sharedReplacementRequestForValidation()
         #expect(!request.incremental && request.retryDeadline != nil)
+        if rasterWire != nil {
+          let fresh = try await peer.nextFrame(incremental: request.incremental)
+          #expect(fresh.connectionEpoch == peer.connectionEpoch && fresh.sequence == 2)
+          #expect(fresh.size == PixelSize(width: 64, height: 64))
+          #expect(Array(fresh.rgbaData.prefix(4)) == [127, 127, 127, 255])
+        }
         let ordinary = session.sharedReplacementRequestForValidation()
         #expect(ordinary.incremental && ordinary.retryDeadline == nil)
       }
@@ -386,6 +428,7 @@ private func sharedAssemblyPeerEvent(_ fd: Int32) throws {
     await stream.close()
     await peer.close()
     try await wire.wait()
+    try await rasterWire?.wait()
     if transition == "disconnect" {
       await Task.yield()
       let closed = session.sharedReplacementStateForValidation()
@@ -400,11 +443,145 @@ private func sharedAssemblyPeerEvent(_ fd: Int32) throws {
     await stream.close()
     await peer.close()
     await wire.stop()
+    await rasterWire?.stop()
     throw error
   }
 }
 
 @Suite(.serialized) struct SharedFrameClientTests {
+  /// The benchmark launches a native application to supply the AppKit event loop.
+  @MainActor func measureVisibleSharedFrameDelivery(rate: Int, drawableCount: Int) async throws {
+    let application = NSApplication.shared
+    try #require(application.isRunning && application.activationPolicy() == .regular)
+    let screen = try #require(NSScreen.main)
+    let canvas = NSSize(
+      width: screen.visibleFrame.width,
+      height: min(960, screen.visibleFrame.height - 64))
+    let window = NSWindow(
+      contentRect: NSRect(origin: .zero, size: canvas), styleMask: [.titled, .closable],
+      backing: .buffered, defer: false, screen: screen)
+    window.isReleasedWhenClosed = false
+    window.title = "macOpenVM Display Delivery Benchmark"
+    let view = RfbGuestView(frame: NSRect(origin: .zero, size: canvas))
+    window.contentView = view
+    window.center()
+    application.activate()
+    window.makeKeyAndOrderFront(nil)
+    window.orderFrontRegardless()
+    defer {
+      view.stopShared()
+      window.close()
+    }
+    let visibilityDeadline = ContinuousClock.now + .seconds(2)
+    while !window.occlusionState.contains(.visible), ContinuousClock.now < visibilityDeadline {
+      try await Task.sleep(for: .milliseconds(30))
+    }
+    try #require(window.occlusionState.contains(.visible))
+    let backing = view.convertToBacking(view.bounds).size
+    let size = PixelSize(width: Int(backing.width), height: Int(backing.height))
+    try #require((64...4096).contains(size.width) && (64...4096).contains(size.height))
+    let maximumHz = screen.maximumFramesPerSecond
+    let stride = (size.width * 4 + 255) & ~255
+    let page = Int(getpagesize())
+    let bytes = (stride * size.height + page - 1) / page * page
+    let frameCount = rate * 9
+    var delivered: [UInt64: Double] = [:]
+    var presented: [UInt64: Double] = [:]
+    var drawTimes: [UInt64: Double] = [:]
+    view.onFrameTimingPresented = { value, hostTime in
+      if value.attached, value.visible, presented[value.sequence] == nil {
+        presented[value.sequence] = hostTime
+      }
+    }
+    view.onFrameTimingDraw = { value in
+      if value.attached, value.visible, drawTimes[value.sequence] == nil {
+        drawTimes[value.sequence] = CACurrentMediaTime()
+      }
+    }
+    try await withSharedPeer(
+      { fd in
+        var pool = MVOFrameFixturePool()
+        guard mvo_fixture_pool(&pool, bytes, 1) == 0 else { throw RfbPeerError.posix(errno) }
+        defer { mvo_fixture_clear(&pool) }
+        let attach = sharedWire(
+          2, width: UInt32(size.width), height: UInt32(size.height), stride: UInt32(stride),
+          bytes: UInt32(bytes), slot: 2, format: 1)
+        try rfbWrite(fd, sharedWire(1))
+        guard try rfbRead(fd, 80) == sharedWire(5) else { throw RfbPeerError.wire }
+        try sharedSend(fd, attach, descriptors: [pool.descriptors.0, pool.descriptors.1])
+        guard try rfbRead(fd, 80) == sharedKind(attach, 4) else { throw RfbPeerError.wire }
+        let period = 1.0 / Double(rate)
+        var next = CACurrentMediaTime()
+        for sequence in 1...frameCount {
+          while CACurrentMediaTime() < next { usleep(150) }
+          next += period
+          let now = CACurrentMediaTime()
+          if next <= now { next = now + period }
+          let frame = sharedWire(
+            3, sequence: UInt64(sequence), generation: UInt64(sequence), width: UInt32(size.width),
+            height: UInt32(size.height), stride: UInt32(stride), bytes: UInt32(bytes),
+            slot: UInt32((sequence - 1) % 2), format: 1,
+            sent: clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+          try rfbWrite(fd, frame)
+          guard try rfbRead(fd, 80) == sharedKind(frame, 4) else { throw RfbPeerError.wire }
+          if sequence != frameCount {
+            guard try rfbRead(fd, 80) == sharedWire(5) else { throw RfbPeerError.wire }
+          }
+        }
+      },
+      body: { client in
+        view.update(
+          frame: RFBFrame(
+            connectionEpoch: client.connectionEpoch, sequence: 1, size: size,
+            rgbaData: Data(count: size.width * size.height * 4)))
+        try await client.connect()
+        var previous: SharedFrame?
+        for sequence in 1...frameCount {
+          let frame = try await client.nextFrame(acknowledging: previous)
+          try #require(frame.sequence == UInt64(sequence))
+          delivered[frame.sequence] = CACurrentMediaTime()
+          try await view.presentShared(frame)
+          if sequence == 1 {
+            let renderer = try #require(view.sharedRendererForValidation())
+            renderer.metalLayer.maximumDrawableCount = drawableCount
+          }
+          previous = frame
+        }
+        try await client.acknowledge(try #require(previous))
+        try await Task.sleep(for: .milliseconds(250))
+      })
+    try #require(window.occlusionState.contains(.visible))
+    let sequences = UInt64(rate + 1)...UInt64(frameCount)
+    let last = try #require(delivered[sequences.upperBound])
+    let first = try #require(delivered[sequences.lowerBound])
+    let draws = sequences.compactMap { drawTimes[$0] }
+    let onscreen = sequences.compactMap { presented[$0] }
+    try #require(onscreen.count > 1 && last > first)
+    let presentIntervals = zip(onscreen.dropFirst(), onscreen).map { ($0 - $1) * 1_000 }
+    try #require(presentIntervals.allSatisfy { $0 > 0 })
+    let latency = sequences.compactMap { sequence -> Double? in
+      guard let received = delivered[sequence], let time = presented[sequence] else { return nil }
+      return (time - received) * 1_000
+    }
+    try #require(latency.allSatisfy { $0 >= 0 })
+    let gaps = GuestFrameTiming.Distribution(presentIntervals)
+    let receiveToPresent = GuestFrameTiming.Distribution(latency)
+    let report: [String: Any] = [
+      "requestedRate": rate, "screenMaximumFPS": maximumHz, "width": size.width,
+      "maximumDrawableCount": drawableCount,
+      "height": size.height, "receiveIntervalSeconds": last - first,
+      "received": sequences.count, "drawn": draws.count, "presented": onscreen.count,
+      "receiveRate": Double(sequences.count - 1) / (last - first),
+      "presentRate": Double(onscreen.count - 1) / (onscreen[onscreen.count - 1] - onscreen[0]),
+      "presentGapMedianMS": gaps.medianMS, "presentGapP95MS": gaps.p95MS,
+      "presentGapP99MS": gaps.p99MS, "presentGapMaximumMS": gaps.longestMS,
+      "receiveToPresentMedianMS": receiveToPresent.medianMS,
+      "receiveToPresentP95MS": receiveToPresent.p95MS,
+    ]
+    let json = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
+    print("macOpenVM display measurement \(String(decoding: json, as: UTF8.self))")
+  }
+
   @MainActor @Test(arguments: ["direct", "detached", "round-trip"])
   func quietSharedReceiverRecoversOnActualViewReplacementWithoutAnotherFrame(transition: String)
     async throws
@@ -416,8 +593,34 @@ private func sharedAssemblyPeerEvent(_ fd: Int32) throws {
     try await exerciseQuietSharedViewReplacement("same-view")
   }
 
+  @MainActor @Test func activationOnAStaleSharedFrameRequestsAFullRasterOnTheSameInputConnection()
+    async throws
+  {
+    try await exerciseQuietSharedViewReplacement("input")
+  }
+
+  @MainActor @Test func sharedFrameProgressAfterInputKeepsTheAcceleratedStream() async throws {
+    try await exerciseQuietSharedViewReplacement("input-progress")
+  }
+
   @MainActor @Test func disconnectWinsOverPendingSharedViewReplacementRecovery() async throws {
     try await exerciseQuietSharedViewReplacement("disconnect")
+  }
+
+  @Test func readyStreamWithNoFirstFrameTimesOut() async throws {
+    try await withSharedPeer(
+      { fd in
+        try rfbWrite(fd, sharedWire(1))
+        guard try rfbRead(fd, 80) == sharedWire(5) else { throw RfbPeerError.wire }
+        try sharedAssemblyPeerEvent(fd)
+        try rfbExpectClosed(fd)
+      },
+      body: { client in
+        try await client.connect()
+        await #expect(throws: RFBClientError.deadlineExceeded) {
+          _ = try await client.nextFrame()
+        }
+      })
   }
 
   @Test(arguments: [1, 79]) func partialFrameStillHasABoundedAssemblyDeadline(
@@ -1026,5 +1229,103 @@ private func sharedAssemblyPeerEvent(_ fd: Int32) throws {
           await #expect(throws: (any Error).self) { try await client.connect() }
         })
     }
+  }
+
+  @Test func stalledPresentUnblocksOnCloseTimesOutWhenOpenAndPreservesNextDeadline() async throws {
+    let bytes = Int(getpagesize())
+    let size = CGSize(width: 64, height: 64)
+    let viewport = CGRect(origin: .zero, size: size)
+    let done = DispatchSemaphore(value: 0)
+    try await withSharedPeer(
+      { fd in
+        var pool = MVOFrameFixturePool()
+        guard mvo_fixture_pool(&pool, bytes, 1) == 0 else { throw RfbPeerError.posix(errno) }
+        defer { mvo_fixture_clear(&pool) }
+        let attach = sharedWire(
+          2, width: 64, height: 64, stride: 256, bytes: UInt32(bytes), slot: 2, format: 1)
+        try rfbWrite(fd, sharedWire(1))
+        guard try rfbRead(fd, 80) == sharedWire(5) else { throw RfbPeerError.wire }
+        try sharedSend(fd, attach, descriptors: [pool.descriptors.0, pool.descriptors.1])
+        guard try rfbRead(fd, 80) == sharedKind(attach, 4) else { throw RfbPeerError.wire }
+        for sequence in UInt64(1)...5 {
+          let frame = sharedWire(
+            3, sequence: sequence, generation: sequence, width: 64, height: 64, stride: 256,
+            bytes: UInt32(bytes), slot: UInt32((sequence - 1) % 2), format: 1, sent: 123)
+          try rfbWrite(fd, frame)
+          if sequence < 5 {
+            guard try rfbRead(fd, 80) == sharedKind(frame, 4),
+              try rfbRead(fd, 80) == sharedWire(5)
+            else { throw RfbPeerError.wire }
+          }
+        }
+        guard done.wait(timeout: .now() + 5) == .success else { throw RfbPeerError.timeout }
+      },
+      body: { client in
+        defer { done.signal() }
+        try await client.connect()
+        let first = try await client.nextFrame()
+        let second = try await client.nextFrame(acknowledging: first)
+        let third = try await client.nextFrame(acknowledging: second)
+        let fourth = try await client.nextFrame(acknowledging: third)
+        let fifth = try await client.nextFrame(acknowledging: fourth)
+
+        // 1) Closing the renderer while a GPU read is stalled must unblock present() promptly.
+        do {
+          let renderer = try await SharedFrameMetalRenderer()
+          defer { renderer.close() }
+          try await renderer.present(
+            first, drawableSize: size, viewport: viewport, presentationActive: false)
+          let releaseStalled = try #require(await renderer.holdBorrowedReaderForValidation())
+          let pending = Task {
+            try await renderer.present(
+              second, drawableSize: size, viewport: viewport, presentationActive: false)
+          }
+          // Barrier on the serial render queue guarantees present(second) armed its deadline.
+          while await renderer.drawableRetryStateForValidation().directFrames < 2 {
+            try await Task.sleep(for: .milliseconds(2))
+          }
+          let began = ContinuousClock.now
+          renderer.close()
+          await #expect(throws: SharedFrameMetalRenderer.Failure.closed) {
+            try await pending.value
+          }
+          #expect(began.duration(to: .now) < .seconds(1))
+          // Late GPU completion after close must remain harmless.
+          releaseStalled()
+          _ = await renderer.drawableRetryStateForValidation()
+        }
+
+        // 2) Without close(), a stalled GPU read still hits Failure.timeout, and a late
+        //    retirement from that timed-out frame cannot disarm a subsequent frame's timer.
+        do {
+          let renderer = try await SharedFrameMetalRenderer()
+          defer { renderer.close() }
+          await renderer.setRetireTimeoutForValidation(milliseconds: 100)
+          try await renderer.present(
+            third, drawableSize: size, viewport: viewport, presentationActive: false)
+          let releaseThird = try #require(await renderer.holdBorrowedReaderForValidation())
+          await #expect(throws: SharedFrameMetalRenderer.Failure.timeout) {
+            try await renderer.present(
+              fourth, drawableSize: size, viewport: viewport, presentationActive: false)
+          }
+
+          let releaseFourth = try #require(await renderer.holdBorrowedReaderForValidation())
+          let pendingFifth = Task {
+            try await renderer.present(
+              fifth, drawableSize: size, viewport: viewport, presentationActive: false)
+          }
+          while await renderer.drawableRetryStateForValidation().directFrames < 3 {
+            try await Task.sleep(for: .milliseconds(2))
+          }
+          // Firing third's late retirement calls third's cancelDeadline(); fifth must still time out.
+          releaseThird()
+          _ = await renderer.drawableRetryStateForValidation()
+          await #expect(throws: SharedFrameMetalRenderer.Failure.timeout) {
+            try await pendingFifth.value
+          }
+          releaseFourth()
+          _ = await renderer.drawableRetryStateForValidation()
+        }
+      })
   }
 }

@@ -1,0 +1,249 @@
+--- a/ui/mvo-metal-readback.h
++++ b/ui/mvo-metal-readback.h
+@@ -14,6 +14,10 @@
+                     uint32_t width, uint32_t height, uint32_t x, uint32_t y);
+ void *mvo_metal_import_output(void *texture, void *bytes, size_t length);
+ bool mvo_metal_can_publish(void *texture);
++/* The source is complete and owned by the caller until this returns.
++ * Only copy directly readable pixels; never queue or wait for GPU work. */
++bool mvo_metal_publish_cpu(void *texture, void *buffer, uint32_t stride,
++                           uint32_t width, uint32_t height, uint32_t x, uint32_t y);
+ bool mvo_metal_publish(void *texture, void *buffer, uint32_t stride,
+                        uint32_t width, uint32_t height, uint32_t x, uint32_t y);
+ #endif
+--- a/ui/mvo-metal-readback.m
++++ b/ui/mvo-metal-readback.m
+@@ -73,7 +73,18 @@
+     return true;
+ }
+ 
+-static bool mvo_metal_publish_linear(id<MTLTexture> source, id<MTLBuffer> target,
++static bool mvo_metal_snapshot_bounds(id<MTLTexture> source, id<MTLBuffer> target,
++                                      uint32_t stride, uint32_t width, uint32_t height,
++                                      uint32_t x, uint32_t y)
++{
++    return mvo_metal_can_publish(source) && target && source.device == target.device &&
++        width && height && (uint64_t)width * 4 <= stride &&
++        (uint64_t)stride * height <= target.length &&
++        x <= source.width && y <= source.height &&
++        width <= source.width - x && height <= source.height - y;
++}
++
++static bool mvo_metal_copy_shared(id<MTLTexture> source, id<MTLBuffer> target,
+                                      uint32_t stride, uint32_t width, uint32_t height,
+                                      uint32_t x, uint32_t y)
+ {
+@@ -115,6 +126,15 @@
+     return true;
+ }
+ 
++bool mvo_metal_publish_cpu(void *texture, void *buffer, uint32_t stride,
++                           uint32_t width, uint32_t height, uint32_t x, uint32_t y)
++{
++    @autoreleasepool {
++        return mvo_metal_snapshot_bounds(texture, buffer, stride, width, height, x, y) &&
++            mvo_metal_copy_shared(texture, buffer, stride, width, height, x, y);
++    }
++}
++
+ /* The virtio flush owns the completed scanout for this call. Copy visible
+  * rows into the host slot before its guest backing can be reused. */
+ bool mvo_metal_publish(void *texture, void *buffer, uint32_t stride,
+@@ -124,15 +144,10 @@
+     @autoreleasepool {
+         id<MTLTexture> source = (id<MTLTexture>)texture;
+         id<MTLBuffer> target = (id<MTLBuffer>)buffer;
+-        if (!mvo_metal_can_publish(texture) || !target ||
+-            source.device != target.device || !width || !height ||
+-            (uint64_t)width * 4 > stride ||
+-            (uint64_t)stride * height > target.length ||
+-            x > source.width || y > source.height ||
+-            width > source.width - x || height > source.height - y) {
++        if (!mvo_metal_snapshot_bounds(source, target, stride, width, height, x, y)) {
+             return false;
+         }
+-        if (mvo_metal_publish_linear(source, target, stride, width, height, x, y)) {
++        if (mvo_metal_copy_shared(source, target, stride, width, height, x, y)) {
+             return true;
+         }
+         if (queue.device != source.device) {
+--- a/ui/mvo-shared-frame.c
++++ b/ui/mvo-shared-frame.c
+@@ -14,7 +14,9 @@
+ #include <sys/un.h>
+ 
+ enum { PACKET=80, READY=1, ATTACH=2, FRAME=3, ACK=4, REQUEST=5 };
+-enum { SNAPSHOT_SLOTS = 2, LEASED_SLOTS = 3 };
++enum { SNAPSHOT_SLOTS = 3, LEASED_SLOTS = 3 };
++static const int64_t snapshot_max_age_ns = 33000000;
++static const int64_t snapshot_refresh_interval_ns = 8000000;
+ struct MVOSharedFrameServer {
+     int listener, peer, output_fd[SNAPSHOT_SLOTS], input_fd[LEASED_SLOTS];
+     uint8_t *maps[SNAPSHOT_SLOTS];
+@@ -23,6 +25,9 @@
+     void *lease_producer, *lease_owner;
+     MVOSharedFrameLease pending_lease, current_lease;
+     bool lease_replaces_epoch;
++    int current_slot, pending_slot, buffered_slot;
++    uint64_t buffered_generation;
++    int64_t buffered_at;
+     bool direct_metal;
+     bool reported_metal;
+     void (*refresh_raster)(void *owner);
+@@ -32,7 +37,7 @@
+     int source_console;
+     const uint8_t *source;
+     uint32_t source_width, source_height, source_stride;
+-    uint64_t generation, last_generation, sequence;
++    uint64_t generation, source_generation, last_generation, sequence;
+     uint8_t epoch[16], rx[PACKET], tx[PACKET], expected_ack[PACKET];
+     size_t rx_used, tx_used;
+     bool attached, waiting_ack, request, descriptor_sent, tx_descriptors;
+@@ -68,6 +73,7 @@
+     }
+     s->length=0;s->width=s->height=s->stride=0;s->attached=false;
+     s->direct_metal=false;
++    s->current_slot = s->pending_slot = s->buffered_slot = -1;
+ }
+ static void close_peer(MVOSharedFrameServer *s)
+ {
+@@ -156,9 +162,22 @@
+ static void publish_frame(MVOSharedFrameServer *s, unsigned slot, uint64_t generation)
+ {
+     s->sequence++;s->last_generation=generation;s->request=false;
++    if (!s->lease_ops) {
++        s->pending_slot = slot;
++    }
+     uint8_t b[PACKET];header(s,b,FRAME);geometry(s,b);
+     stq_le_p(b+24,s->sequence);stq_le_p(b+32,generation);stl_le_p(b+56,slot);
+     stq_le_p(b+64,qemu_clock_get_ns(QEMU_CLOCK_REALTIME));start_tx(s,b,false,true);
++}
++
++static int writable_snapshot(const MVOSharedFrameServer *s)
++{
++    for (int slot = 0; slot < SNAPSHOT_SLOTS; ++slot) {
++        if (slot != s->current_slot && slot != s->pending_slot) {
++            return slot;
++        }
++    }
++    return -1;
+ }
+ 
+ static void advance_leases(MVOSharedFrameServer *s)
+@@ -197,8 +216,7 @@
+         advance_leases(s);
+         return;
+     }
+-    if (!s->source || s->source_console!=selected_console ||
+-        s->generation<=s->last_generation) return;
++    if (!s->source || s->source_console!=selected_console) return;
+     if (!s->length || s->width!=s->source_width || s->height!=s->source_height) {
+         bool replacement=s->length!=0;
+         if (!allocate_pool(s)) { close_peer(s);return; }
+@@ -208,8 +226,25 @@
+         start_tx(s,b,true,true);return;
+     }
+     if (!s->attached || s->sequence==UINT64_MAX) { close_peer(s);return; }
++    if (s->buffered_slot >= 0) {
++        int slot = s->buffered_slot;
++        s->buffered_slot = -1;
++        if (s->buffered_generation > s->last_generation &&
++            s->buffered_generation >= s->source_generation &&
++            qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - s->buffered_at <= snapshot_max_age_ns) {
++            publish_frame(s, slot, s->buffered_generation);
++            return;
++        }
++    }
++    if (s->source_generation <= s->last_generation) {
++        return;
++    }
+     uint64_t started=qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+-    unsigned slot=(unsigned)(s->sequence%SNAPSHOT_SLOTS);
++    int slot = writable_snapshot(s);
++    if (slot < 0) {
++        close_peer(s);
++        return;
++    }
+     for (uint32_t y=0;y<s->height;y++) {
+         memcpy(s->maps[slot]+(size_t)y*s->stride,
+                s->source+(size_t)y*s->source_stride,(size_t)s->width*4);
+@@ -219,7 +254,7 @@
+         if (s->reports++<64) error_report("macOpenVM shared host copy: frame=%ux%u copies=120 total_ns=%" PRIu64,s->width,s->height,s->copy_ns);
+         s->copy_count=s->copy_ns=0;
+     }
+-    publish_frame(s, slot, s->generation);
++    publish_frame(s, slot, s->source_generation);
+ }
+ 
+ bool mvo_shared_frame_attach_leases(MVOSharedFrameServer *s, void *owner,
+@@ -304,18 +339,38 @@
+         !mvo_metal_can_publish(texture)) {
+         return false;
+     }
+-    if (!s->request || s->waiting_ack || s->tx_used != PACKET) {
++    bool requested = s->request && !s->waiting_ack && s->tx_used == PACKET;
++    if (!requested &&
++        (!s->direct_metal || (s->buffered_slot >= 0 &&
++         qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - s->buffered_at <
++             snapshot_refresh_interval_ns))) {
+         return s->direct_metal;
+     }
+     if (s->sequence == UINT64_MAX || s->generation == UINT64_MAX) {
+         close_peer(s);
+         return false;
+     }
+-    unsigned slot = s->sequence % SNAPSHOT_SLOTS;
++    int slot = writable_snapshot(s);
++    if (slot < 0) {
++        close_peer(s);
++        return false;
++    }
+     if (!s->metal_buffers[slot]) {
+         s->metal_buffers[slot] = mvo_metal_import_output(texture, s->maps[slot],
+                                                          s->length);
+     }
++    if (!requested) {
++        /* Refresh only the unleased slot so a delayed reader can catch up.
++         * Bound CPU copies and never wait for Metal speculatively. */
++        if (mvo_metal_publish_cpu(texture, s->metal_buffers[slot], s->stride,
++                                   width, height, x, y)) {
++            s->buffered_slot = slot;
++            s->buffered_generation = ++s->generation;
++            s->buffered_at = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
++        }
++        return true;
++    }
++    s->buffered_slot = -1;
+     if (!mvo_metal_publish(texture, s->metal_buffers[slot], s->stride,
+                            width, height, x, y)) {
+         s->direct_metal = false;
+@@ -382,6 +437,11 @@
+                 if (previous.sequence) {
+                     s->lease_ops->release(s->lease_producer, previous);
+                 }
++            } else {
++                /* The ACK proves the consumer retired the slot before this
++                 * frame. It can still read the acknowledged slot for redraws. */
++                s->current_slot = s->pending_slot;
++                s->pending_slot = -1;
+             }
+         } else if (kind==REQUEST) {
+             uint8_t expected[PACKET];header(s,expected,REQUEST);
+@@ -420,6 +480,7 @@
+     MVOSharedFrameServer *s=g_new0(MVOSharedFrameServer,1);s->listener=s->peer=-1;
+     for (unsigned i=0;i<SNAPSHOT_SLOTS;i++) s->output_fd[i]=-1;
+     for (unsigned i=0;i<LEASED_SLOTS;i++) s->input_fd[i]=-1;
++    s->current_slot = s->pending_slot = s->buffered_slot = -1;
+     s->deadline=timer_new_ns(QEMU_CLOCK_REALTIME,expired,s);s->tx_used=PACKET;
+     int fd=socket(AF_UNIX,SOCK_STREAM,0);
+     addr.sun_len=sizeof addr;addr.sun_family=AF_UNIX;pstrcpy(addr.sun_path,sizeof addr.sun_path,path);
+@@ -441,7 +502,8 @@
+     }
+     if (s->generation==UINT64_MAX) { close_peer(s);return; }
+     s->source_owner=owner;s->source_console=console;s->source=pixels;
+-    s->source_width=width;s->source_height=height;s->source_stride=stride;s->generation++;
++    s->source_width=width;s->source_height=height;s->source_stride=stride;
++    s->source_generation = ++s->generation;
+     advance(s);
+ }
+ void mvo_shared_frame_invalidate(MVOSharedFrameServer *s,void *owner)

@@ -1,0 +1,268 @@
+--- a/src/d3d12/d3d12_buffer.cpp
++++ b/src/d3d12/d3d12_buffer.cpp
+@@ -29,7 +29,7 @@
+   bool standalone_ = true;
+   bool registered_ = false;
+ #ifdef DXMT_NATIVE
+-  MTLD3D12Placement placement_;
++  Com<MTLD3D12Heap> heap_;
+ #endif
+ 
+ public:
+@@ -38,7 +38,7 @@
+   HRESULT
+   Initialize(
+       const D3D12_HEAP_PROPERTIES *pHeapProps, D3D12_HEAP_FLAGS HeapFlags, const D3D12_RESOURCE_DESC *pDesc,
+-      const D3D12_CLEAR_VALUE *OptimizedClearValue, MTLD3D12Heap *pHeap, UINT64 offset = 0, UINT64 size = 0
++      const D3D12_CLEAR_VALUE *OptimizedClearValue, MTLD3D12Heap *pHeap, UINT64 offset = 0
+   ) {
+     if (!pHeapProps || !pDesc || !pDesc->Width || OptimizedClearValue)
+       return E_INVALIDARG;
+@@ -53,9 +53,7 @@
+     Rc<BufferAllocation> allocation;
+ #ifdef DXMT_NATIVE
+     if (pHeap) {
+-      HRESULT placement = placement_.Reserve(pHeap, offset, size);
+-      if (FAILED(placement))
+-        return placement;
++      heap_ = pHeap;
+       standalone_ = false;
+       allocation = buffer->allocatePlaced(pHeap->GetMetalHeap(), pHeap->GetMetalOptions(), offset);
+     } else
+@@ -73,7 +71,7 @@
+     if (registered_)
+       device_->UnregisterResidencyAndVA(buffer->current(), standalone_);
+ #ifdef DXMT_NATIVE
+-    // Destroy the Metal resource before releasing its heap range.
++    // Destroy the Metal resource before releasing its heap.
+     if (!standalone_)
+       buffer = nullptr;
+ #endif
+@@ -262,14 +260,14 @@
+ 
+ HRESULT
+ CreatePlacedBuffer(
+-    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 offset, UINT64 size, const D3D12_RESOURCE_DESC *pDesc,
++    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 offset, const D3D12_RESOURCE_DESC *pDesc,
+     D3D12_RESOURCE_STATES InitialState,
+     const D3D12_CLEAR_VALUE *OptimizedClearValue, REFIID riid, void **ppResource
+ ) {
+   InitReturnPtr(ppResource);
+   auto buffer = Com(new MTLD3D12Buffer(pDevice));
+   D3D12_HEAP_DESC heap_desc = pHeap->GetDesc();
+-  HRESULT hr = buffer->Initialize(&heap_desc.Properties, heap_desc.Flags, pDesc, OptimizedClearValue, pHeap, offset, size);
++  HRESULT hr = buffer->Initialize(&heap_desc.Properties, heap_desc.Flags, pDesc, OptimizedClearValue, pHeap, offset);
+   if (FAILED(hr))
+     return hr;
+   if (!ppResource)
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -796,11 +796,13 @@
+   void STDMETHODCALLTYPE ResourceBarrier(UINT Count, const D3D12_RESOURCE_BARRIER *barriers) {
+     if (!Count || !barriers || !allocator_->encoder_current)
+       return;
+-    const bool alias = std::any_of(barriers, barriers + Count, [](const auto &barrier) {
+-      return barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
++    const bool requiresFence = std::any_of(barriers, barriers + Count, [](const auto &barrier) {
++      if (barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION)
++        return barrier.Transition.StateBefore != barrier.Transition.StateAfter;
++      return barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING || barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV;
+     });
+-    // The queue fences adjacent encoders. Alias handles require this dependency even for the same encoder type.
+-    if (alias || allocator_->encoder_current->type == EncoderType::Compute)
++    // Metal orders writes and subsequent reads with fences between encoders.
++    if (requiresFence || allocator_->encoder_current->type == EncoderType::Compute)
+       allocator_->InvalidateCurrentPass();
+   };
+ 
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -575,25 +575,20 @@
+     if ((heap.Properties.Type == D3D12_HEAP_TYPE_UPLOAD && InitialState != D3D12_RESOURCE_STATE_GENERIC_READ) ||
+         (heap.Properties.Type == D3D12_HEAP_TYPE_READBACK && InitialState != D3D12_RESOURCE_STATE_COPY_DEST))
+       return E_INVALIDARG;
+-    if (!ppResource) {
+-      MTLD3D12Placement validation;
+-      const HRESULT result = validation.Reserve(d3d12heap, Offset, layout.SizeInBytes);
+-      return SUCCEEDED(result) ? S_FALSE : result;
+-    }
+-    const UINT64 size = layout.SizeInBytes;
++    if (!ppResource)
++      return S_FALSE;
+ #else
+     if (!pHeap)
+       return E_INVALIDARG;
+     auto d3d12heap = static_cast<MTLD3D12Heap *>(pHeap);
+-    const UINT64 size = 0;
+ #endif
+     switch (pDesc->Dimension) {
+     case D3D12_RESOURCE_DIMENSION_TEXTURE1D:
+     case D3D12_RESOURCE_DIMENSION_TEXTURE2D:
+     case D3D12_RESOURCE_DIMENSION_TEXTURE3D:
+-      return CreatePlacedTexture(this, d3d12heap, Offset, size, pDesc, InitialState, OptimizedClearValue, riid, ppResource);
++      return CreatePlacedTexture(this, d3d12heap, Offset, pDesc, InitialState, OptimizedClearValue, riid, ppResource);
+     case D3D12_RESOURCE_DIMENSION_BUFFER:
+-      return CreatePlacedBuffer(this, d3d12heap, Offset, size, pDesc, InitialState, OptimizedClearValue, riid, ppResource);
++      return CreatePlacedBuffer(this, d3d12heap, Offset, pDesc, InitialState, OptimizedClearValue, riid, ppResource);
+     default:
+       break;
+     }
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -107,8 +107,6 @@
+ #ifdef DXMT_NATIVE
+   virtual WMT::Allocation GetMetalHeap() const = 0;
+   virtual WMTResourceOptions GetMetalOptions() const = 0;
+-  virtual HRESULT ReservePlacement(UINT64 offset, UINT64 size) = 0;
+-  virtual void ReleasePlacement(UINT64 offset) = 0;
+ #endif
+ };
+ 
+@@ -116,30 +114,6 @@
+ inline constexpr GUID IID_MTLD3D12Heap{0x697baea7, 0xcb33, 0x44bc, {0xad, 0xe1, 0x2a, 0x68, 0x1a, 0x83, 0xbb, 0x95}};
+ 
+ D3D12_HEAP_PROPERTIES GetNativeCustomHeapProperties(WMT::Device metal, UINT nodeMask, D3D12_HEAP_TYPE type);
+-
+-class MTLD3D12Placement {
+-  Com<MTLD3D12Heap> heap_;
+-  UINT64 offset_ = 0;
+-
+-public:
+-  MTLD3D12Placement() = default;
+-  MTLD3D12Placement(const MTLD3D12Placement &) = delete;
+-  MTLD3D12Placement &operator=(const MTLD3D12Placement &) = delete;
+-
+-  HRESULT Reserve(MTLD3D12Heap *heap, UINT64 offset, UINT64 size) {
+-    HRESULT result = heap->ReservePlacement(offset, size);
+-    if (SUCCEEDED(result)) {
+-      heap_ = heap;
+-      offset_ = offset;
+-    }
+-    return result;
+-  }
+-
+-  ~MTLD3D12Placement() {
+-    if (heap_)
+-      heap_->ReleasePlacement(offset_);
+-  }
+-};
+ #endif
+ 
+ class MTLD3D12Fence : public ID3D12Fence1 {
+@@ -249,7 +223,7 @@
+ 
+ HRESULT
+ CreatePlacedTexture(
+-    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 offset, UINT64 size, const D3D12_RESOURCE_DESC *pDesc,
++    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 offset, const D3D12_RESOURCE_DESC *pDesc,
+     D3D12_RESOURCE_STATES InitialState,
+     const D3D12_CLEAR_VALUE *OptimizedClearValue, REFIID riid, void **ppResource
+ );
+@@ -262,7 +236,7 @@
+ 
+ HRESULT
+ CreatePlacedBuffer(
+-    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 offset, UINT64 size, const D3D12_RESOURCE_DESC *pDesc,
++    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 offset, const D3D12_RESOURCE_DESC *pDesc,
+     D3D12_RESOURCE_STATES InitialState,
+     const D3D12_CLEAR_VALUE *OptimizedClearValue, REFIID riid, void **ppResource
+ );
+--- a/src/d3d12/d3d12_heap.cpp
++++ b/src/d3d12/d3d12_heap.cpp
+@@ -19,8 +19,6 @@
+ #include "d3d12_device.hpp"
+ #include "d3d12_pageable.hpp"
+ #include "com/com_pointer.hpp"
+-#include <map>
+-#include <mutex>
+ 
+ namespace dxmt {
+ 
+@@ -89,8 +87,6 @@
+ #ifdef DXMT_NATIVE
+   WMT::Reference<WMT::Allocation> metal_heap_;
+   WMTResourceOptions options_{};
+-  std::mutex placement_mutex_;
+-  std::map<UINT64, UINT64> placements_;
+ #endif
+ 
+ public:
+@@ -164,29 +160,6 @@
+   WMT::Allocation GetMetalHeap() const override { return metal_heap_; }
+   WMTResourceOptions GetMetalOptions() const override { return options_; }
+ 
+-  HRESULT ReservePlacement(UINT64 offset, UINT64 size) override {
+-    if (!size || offset > desc_.SizeInBytes || size > desc_.SizeInBytes - offset)
+-      return E_INVALIDARG;
+-    // D3D12 buffer aliases are ordered by application barriers and have no texture metadata.
+-    if (desc_.Flags == D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS)
+-      return S_OK;
+-    const UINT64 end = offset + size;
+-    std::lock_guard lock(placement_mutex_);
+-    auto next = placements_.lower_bound(offset);
+-    if ((next != placements_.end() && next->first < end) ||
+-        (next != placements_.begin() && std::prev(next)->second > offset))
+-      return E_NOTIMPL;
+-    placements_.emplace_hint(next, offset, end);
+-    return S_OK;
+-  }
+-
+-  void ReleasePlacement(UINT64 offset) override {
+-    if (desc_.Flags == D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS)
+-      return;
+-    std::lock_guard lock(placement_mutex_);
+-    placements_.erase(offset);
+-  }
+-
+   D3D12_HEAP_DESC STDMETHODCALLTYPE
+   GetDesc() override {
+     return desc_;
+--- a/src/d3d12/d3d12_texture.cpp
++++ b/src/d3d12/d3d12_texture.cpp
+@@ -145,7 +145,7 @@
+ #ifdef DXMT_NATIVE
+   D3D12_HEAP_PROPERTIES heap_props_{};
+   D3D12_HEAP_FLAGS heap_flags_{};
+-  MTLD3D12Placement placement_;
++  Com<MTLD3D12Heap> heap_;
+ #endif
+ 
+ public:
+@@ -154,7 +154,7 @@
+   HRESULT
+   Initialize(
+       const D3D12_HEAP_PROPERTIES *pHeapProps, D3D12_HEAP_FLAGS HeapFlags, const D3D12_RESOURCE_DESC *pDesc,
+-      D3D12_RESOURCE_STATES InitialState, MTLD3D12Heap *pHeap, UINT64 offset = 0, UINT64 size = 0
++      D3D12_RESOURCE_STATES InitialState, MTLD3D12Heap *pHeap, UINT64 offset = 0
+   ) {
+     // TODO: validate and normalize
+     desc_ = *pDesc;
+@@ -179,9 +179,7 @@
+     heap_props_ = *pHeapProps;
+     heap_flags_ = HeapFlags;
+     if (pHeap) {
+-      hr = placement_.Reserve(pHeap, offset, size);
+-      if (FAILED(hr))
+-        return hr;
++      heap_ = pHeap;
+       texture_info.options = pHeap->GetMetalOptions();
+       standalone = false;
+     }
+@@ -706,7 +704,7 @@
+ 
+ HRESULT
+ CreatePlacedTexture(
+-    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 offset, UINT64 size, const D3D12_RESOURCE_DESC *pDesc,
++    MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 offset, const D3D12_RESOURCE_DESC *pDesc,
+     D3D12_RESOURCE_STATES InitialState,
+     const D3D12_CLEAR_VALUE *OptimizedClearValue, REFIID riid, void **ppResource
+ ) {
+@@ -719,7 +717,7 @@
+     return E_INVALIDARG;
+ #endif
+ 
+-  HRESULT hr = texture->Initialize(&heap_desc.Properties, heap_desc.Flags, pDesc, InitialState, pHeap, offset, size);
++  HRESULT hr = texture->Initialize(&heap_desc.Properties, heap_desc.Flags, pDesc, InitialState, pHeap, offset);
+   if (FAILED(hr))
+     return hr;
+   if (!ppResource)

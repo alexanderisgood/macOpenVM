@@ -19,7 +19,18 @@ SOURCE_PATTERNS = ("*.swift", "*.c", "*.h", "*.m", "*.mm", "*.modulemap")
 RECIPE_FILES = ("Package.swift", "scripts/build.sh", "scripts/swift.sh", "scripts/build_manifest.py",
                 "packaging/virtualization.entitlements", "packaging/PrivacyInfo.xcprivacy", "LICENSE", "NOTICE", "dependencies.json",
                 "LICENSES/patches/licenses/Apache-2.0-original-project.txt",
-                "scripts/build-guest-tools.py", "scripts/package-guest-tools.py", "packaging/guest-tools-pins.json")
+                "scripts/build-guest-tools.py", "scripts/package-guest-tools.py", "packaging/guest-tools-pins.json",
+                "scripts/package-windows-runtime.py", "scripts/build-windows-firmware-defaults.py",
+                "packaging/Microsoft-Secure-Boot-LICENSE.txt", "Backends/Qemu/patches/angle-macos-relocatable-egl.patch",
+                "Backends/Qemu/patches/epoxy-macos-relocatable-angle.patch",
+                "Backends/Qemu/patches/qemu-hvf-nested-el2-id.patch",
+                "Backends/Qemu/patches/qemu-metal-final-scanout.patch",
+                "Backends/Qemu/patches/venus-macos-bundled-loader.patch",
+                "Backends/Qemu/patches/kosmickrisp-venus-memory-types.patch",
+                "Backends/Qemu/patches/dxmt-native-clear-view.patch",
+                "Backends/Qemu/patches/dxmt-native-query-readback.patch",
+                "Backends/Qemu/patches/dxmt-native-overwritten-color-passes.patch",
+                "Backends/Qemu/patches/dxmt-native-draw-recording-fast-paths.patch")
 SOURCE_SCOPE = "Production Swift, C/Objective-C, headers/modulemaps and guest agent schema, Package.swift, build/signing recipe, entitlement, licenses and dependency inventory"
 ENTITLEMENTS = {"com.apple.security.virtualization": True}
 WORKER_SCOPE = "macopenvm-bundled-worker"
@@ -31,8 +42,10 @@ def worker_ancestry(path):
     for directory in path.absolute().parents:
         value = directory.lstat()
         temporary = directory == Path('/private/tmp') and value.st_uid == 0 and value.st_mode & stat.S_ISVTX
+        applications = (directory == Path('/Applications') and value.st_uid == 0
+                        and value.st_gid == 80 and not value.st_mode & 0o002)
         if (not stat.S_ISDIR(value.st_mode) or value.st_uid not in {0, os.geteuid()}
-                or value.st_mode & 0o022 and not temporary):
+                or value.st_mode & 0o022 and not (temporary or applications)):
             raise ValueError("Bundled worker ancestry is unsafe")
 
 
@@ -43,7 +56,7 @@ def worker_artifact(path):
     try:
         before = os.fstat(descriptor)
         if (not stat.S_ISREG(before.st_mode) or before.st_uid not in {0, os.geteuid()}
-                or before.st_nlink != 1 or stat.S_IMODE(before.st_mode) != 0o500
+                or before.st_nlink != 1 or stat.S_IMODE(before.st_mode) not in {0o500, 0o555}
                 or not 0 < before.st_size <= 134217728):
             raise ValueError("The bundled worker is not an immutable regular executable")
         digest = hashlib.sha256()
@@ -77,7 +90,7 @@ def verify_worker_descriptor(worker, descriptor, identifier):
     try:
         before = os.fstat(fd)
         if (not stat.S_ISREG(before.st_mode) or before.st_uid not in {0, os.geteuid()}
-                or before.st_nlink != 1 or stat.S_IMODE(before.st_mode) != 0o600
+                or before.st_nlink != 1 or stat.S_IMODE(before.st_mode) not in {0o600, 0o444}
                 or not 0 < before.st_size <= 1024):
             raise ValueError("Invalid bounded bundled worker descriptor")
         data = os.read(fd, 1025)
@@ -140,6 +153,24 @@ def sha256_file(path):
         while chunk := source.read(1_048_576):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def bundled_runtime_artifact(root):
+    contents = root / "build/macOpenVM.app/Contents"
+    with (contents / "Info.plist").open("rb") as stream:
+        info = plistlib.load(stream)
+    runtime = contents / "Resources/WindowsRuntime"
+    if info.get("MVOHasWindowsRuntime") is True:
+        required_host = int(subprocess.check_output(
+            ["python3", str(root / "scripts/package-windows-runtime.py"), "--verify", str(runtime),
+             "--print-host-major"], text=True))
+        if info.get("MVOWindowsRuntimeHostMajor", 27) != required_host:
+            raise ValueError("App and Windows runtime macOS requirements differ")
+        manifest = runtime / "runtime-manifest.json"
+        return {"sha256": sha256_file(manifest), "bytes": manifest.stat().st_size}
+    if runtime.exists() or runtime.is_symlink():
+        raise ValueError("Bundled Windows runtime is absent from the app declaration")
+    return None
 
 
 def bounded_json(path, maximum=262_144):
@@ -249,6 +280,8 @@ def record(root, configuration, before):
     worker = root / "build/macOpenVM.app/Contents/MacOS" / WORKER_NAME
     artifacts["appWorker"] = {**worker_artifact(worker), "identifier": "local.macOpenVM.worker",
                               "entitlements": actual_worker_entitlements(worker, "local.macOpenVM.worker")}
+    if (runtime := bundled_runtime_artifact(root)) is not None:
+        artifacts["windowsRuntime"] = runtime
     revision = None
     git = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True)
     if git.returncode == 0:
@@ -293,6 +326,8 @@ def main():
         verify_current_cli(root, manifest)
         verify_bundled_worker(root, manifest)
         actual_entitlements(root / "build/bin/macopenvm")
+        if manifest["artifacts"].get("windowsRuntime") != bundled_runtime_artifact(root):
+            raise ValueError("Bundled Windows runtime differs from recorded build provenance")
         print("Packaged CLI hash, source recipe and development signature match build provenance.")
 
 

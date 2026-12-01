@@ -1,0 +1,110 @@
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4897,6 +4897,7 @@
+         auto pool = WMT::MakeAutoreleasePool();
+         uint32_t dsv_planar_flags = DepthStencilPlanarFlags(dsv.PixelFormat);
+         auto& info = *ctx.startRenderPass(dsv_planar_flags, dsv.ReadOnlyFlags, rtvs.size(), *encoder_argbuf_size.get());
++        info.writes_only_color_attachments = effective_render_target && !dsv.Texture.ptr();
+ 
+         for (auto &rtv : rtvs.span()) {
+           if (rtv.PixelFormat == WMTPixelFormatInvalid) {
+@@ -4904,6 +4905,9 @@
+           }
+           auto &color = info.colors[rtv.RenderTargetIndex];
+           color.attachment = ctx.access<PipelineStage::Pixel>(rtv.Texture, rtv.viewId, ResourceAccess::ReadWrite);
++          if (!color.attachment->allocation->flags().test(TextureAllocationFlag::GpuPrivate) ||
++              color.attachment->allocation->flags().test(TextureAllocationFlag::Shared))
++            info.writes_only_color_attachments = false;
+           color.depth_plane = rtv.DepthPlane;
+           color.load_action = WMTLoadActionLoad;
+           color.store_action = WMTStoreActionStore;
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -368,6 +368,8 @@
+       break;
+     }
+     case SM50BindingType::UAV: {
++      if constexpr (stage != PipelineStage::Compute)
++        currentRenderEncoder()->writes_only_color_attachments = false;
+       auto &uav = UAVBindingSet[arg.SM50BindingSlot];
+       bool read = (arg.Flags >> 10) & 1, write = (arg.Flags >> 10) & 2;
+       int access_flags =  ((arg.Flags >> 10) & 3) | ResourceAccess::UAV;
+@@ -856,6 +858,45 @@
+   frame_id_ = frame_id;
+ }
+ 
++static bool
++discardOverwrittenColorPass(const RenderEncoderData &earlier, RenderEncoderData &later) {
++  if (!earlier.writes_only_color_attachments || earlier.use_visibility_result ||
++      earlier.use_emulated_so || earlier.use_geometry || earlier.use_tessellation ||
++      earlier.render_target_width != later.render_target_width ||
++      earlier.render_target_height != later.render_target_height ||
++      earlier.render_target_array_length != later.render_target_array_length ||
++      later.fence_wait_vertex.intersectedWith(earlier.fence_update))
++    return false;
++
++  for (unsigned i = 0; i < earlier.render_target_count; ++i) {
++    const auto &color = earlier.colors[i];
++    if (!color.attachment)
++      continue;
++    const auto &replacement = later.colors[i];
++    if (color.resolve_attachment || replacement.attachment != color.attachment ||
++        replacement.load_action != WMTLoadActionClear || replacement.level != color.level ||
++        replacement.slice != color.slice || replacement.depth_plane != color.depth_plane)
++      return false;
++  }
++
++  // Downstream hazard tracking can still refer to the discarded pass.
++  // Signal its fences on the corresponding stages of the surviving encoder.
++  auto vertex_wait = later.fence_wait_vertex;
++  vertex_wait.merge(earlier.fence_wait_vertex).subtract(earlier.fence_update_vertex);
++  auto fragment_wait = later.fence_wait;
++  fragment_wait.merge(earlier.fence_wait).subtract(earlier.fence_update).subtract(earlier.fence_update_vertex);
++  auto vertex_update = later.fence_update_vertex.unionOf(earlier.fence_update_vertex);
++  auto fragment_update = later.fence_update.unionOf(earlier.fence_update);
++  const auto updates = vertex_update.unionOf(fragment_update);
++  if (vertex_wait.intersectedWith(updates) || fragment_wait.intersectedWith(updates))
++    return false;
++  later.fence_wait_vertex = vertex_wait;
++  later.fence_wait = fragment_wait;
++  later.fence_update_vertex = vertex_update;
++  later.fence_update = fragment_update;
++  return true;
++}
++
+ QueryReadbacks
+ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId, uint64_t event_seq_id) {
+   assert(!encoder_current);
+@@ -864,6 +905,14 @@
+   while (encoder_last) {
+     auto *former = encoder_last;
+     encoder_last = former->next;
++    // Look only at adjacent passes so a copy, query barrier or GPU consumer
++    // between the draws cannot see an elided result.
++    if (former->type == EncoderType::Render && live && live->type == EncoderType::Render &&
++        discardOverwrittenColorPass(*static_cast<RenderEncoderData *>(former), *static_cast<RenderEncoderData *>(live))) {
++      static_cast<RenderEncoderData *>(former)->~RenderEncoderData();
++      currentFrameStatistics().render_pass_optimized++;
++      continue;
++    }
+     if (former->type == EncoderType::Clear || former->type == EncoderType::Render) {
+       auto **link = &live;
+       while (auto *latter = *link) {
+@@ -1437,6 +1486,7 @@
+       r1->gs_arg_marshal_tasks = std::move(r0->gs_arg_marshal_tasks);
+       r1->ts_arg_marshal_tasks = std::move(r0->ts_arg_marshal_tasks);
+       r1->use_visibility_result = r0->use_visibility_result || r1->use_visibility_result;
++      r1->writes_only_color_attachments &= r0->writes_only_color_attachments;
+ 
+       r1->fence_update.merge(r0->fence_update);
+       r1->fence_wait.merge(r0->fence_wait);
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -207,6 +207,7 @@
+   bool use_tessellation = 0;
+   bool use_geometry = 0;
+   bool use_emulated_so = 0;
++  bool writes_only_color_attachments = false;
+   TileBarrierPSOKey tile_barrier_pso_key = {};
+   WMT::RenderPipelineState last_pso = {};
+   /* Set when a pipeline finalize yielded no PipelineState (Metal

@@ -55,4 +55,23 @@ struct QemuGuestToolsCatalogTests {
     #expect(throws: (any Error).self) { try resources(profile, path: image.url.path + ".copy") }
     #expect(throws: (any Error).self) { try image.verify() }
   }
+
+  @Test func movedBundleReferenceKeepsTheCurrentReviewedImage() throws {
+    let current = root.appendingPathComponent("Current.app/Contents/Resources")
+    let image = try #require(
+      QemuGuestToolsCatalog.images(
+        for: .accelerated, projectRoot: root, bundleResources: current
+      ).first)
+    let previous = root.appendingPathComponent(
+      "Previous.app/Contents/Resources/GuestTools/accelerated.iso"
+    ).path
+    let moved = try image.acceptingPreviousBundlePath(previous)
+    #expect(moved.url == image.url)
+    #expect(moved.sha256 == image.sha256)
+    #expect(moved.selectionPath == previous)
+    #expect(throws: VMError.self) {
+      try image.acceptingPreviousBundlePath(
+        previous.replacingOccurrences(of: "accelerated", with: "basic"))
+    }
+  }
 }

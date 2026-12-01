@@ -1,0 +1,291 @@
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -407,9 +407,11 @@
+     if (!pAsync || (DataSize && !pData))
+       return E_INVALIDARG;
+ 
+-    // Allow dataSize to be zero
++    // A zero size requests status only, even with a non-null pointer.
+     if (DataSize && DataSize != pAsync->GetDataSize())
+       return E_INVALIDARG;
++    if (!DataSize)
++      pData = nullptr;
+ 
+     HRESULT hr = S_FALSE;
+ 
+@@ -641,4 +643,4 @@
+   return std::make_unique<MTLD3D11ImmediateContext>(pDevice, cmd_queue);
+ }
+ 
+-}; // namespace dxmt
+\ No newline at end of file
++}; // namespace dxmt
+--- a/src/d3d11/d3d11_query.cpp
++++ b/src/d3d11/d3d11_query.cpp
+@@ -8,7 +8,7 @@
+ 
+   QueryState state_ = QueryState::Signaled;
+ 
+-  Rc<VisibilityResultQuery> query_ = new VisibilityResultQuery();
++  Rc<VisibilityResultQuery> query_;
+   uint64_t accumulated_value_ = 0;
+ 
+   virtual UINT STDMETHODCALLTYPE
+@@ -21,33 +21,27 @@
+     if (state_ == QueryState::Building) {
+       return DXGI_ERROR_INVALID_CALL;
+     }
+-    if (state_ == QueryState::Signaled || query_->getValue(&accumulated_value_)) {
+-      if (desc_.Query == D3D11_QUERY_OCCLUSION_PREDICATE) {
+-        *((BOOL *)data) = accumulated_value_ != 0;
+-      } else {
+-        *((uint64_t *)data) = accumulated_value_;
+-      }
+-      query_ = new VisibilityResultQuery();
++    if (state_ == QueryState::Issued) {
++      if (!query_->getValue(&accumulated_value_))
++        return S_FALSE;
++      query_ = nullptr;
+       state_ = QueryState::Signaled;
+-      return S_OK;
+     }
+-    return S_FALSE;
++    if (desc_.Query == D3D11_QUERY_OCCLUSION_PREDICATE) {
++      *((BOOL *)data) = accumulated_value_ != 0;
++    } else {
++      *((uint64_t *)data) = accumulated_value_;
++    }
++    return S_OK;
+   }
+ 
+   virtual VisibilityResultQuery *
+   Begin() override {
+-    if (state_ == QueryState::Signaled) {
+-      state_ = QueryState::Building;
+-      return query_.ptr();
+-    }
+-    if (state_ == QueryState::Issued) {
+-      // discard previous issued query
+-      state_ = QueryState::Building;
+-      query_ = new VisibilityResultQuery();
+-      return query_.ptr();
+-    }
+-    // FIXME: it's effectively ignoring  Begin() after Begin()
+-    return nullptr;
++    if (state_ == QueryState::Building)
++      return nullptr;
++    state_ = QueryState::Building;
++    query_ = new VisibilityResultQuery();
++    return query_.ptr();
+   };
+ 
+   virtual VisibilityResultQuery *
+@@ -86,7 +80,7 @@
+ 
+   QueryState state_ = QueryState::Signaled;
+ 
+-  Rc<TimestampQuery> query_ = new TimestampQuery();
++  Rc<TimestampQuery> query_;
+   uint64_t latest_value_ = 0;
+ 
+   virtual UINT STDMETHODCALLTYPE
+@@ -96,21 +90,19 @@
+ 
+   virtual HRESULT
+   GetData(void *data) override {
+-    if (state_ == QueryState::Signaled || query_->getValue(&latest_value_)) {
+-      *((uint64_t *)data) = latest_value_;
+-      query_ = new TimestampQuery();
++    if (state_ == QueryState::Issued) {
++      if (!query_->getValue(&latest_value_))
++        return S_FALSE;
++      query_ = nullptr;
+       state_ = QueryState::Signaled;
+-      return S_OK;
+     }
+-    return S_FALSE;
++    *((uint64_t *)data) = latest_value_;
++    return S_OK;
+   }
+ 
+   virtual TimestampQuery *
+   End() override {
+-    if (state_ == QueryState::Issued) {
+-      // discard previous query
+-      query_ = new TimestampQuery();
+-    }
++    query_ = new TimestampQuery();
+     state_ = QueryState::Issued;
+     return query_.ptr();
+   };
+@@ -125,4 +117,4 @@
+   return S_FALSE;
+ }
+ 
+-} // namespace dxmt
+\ No newline at end of file
++} // namespace dxmt
+--- a/src/dxmt/dxmt_occlusion_query.hpp
++++ b/src/dxmt/dxmt_occlusion_query.hpp
+@@ -93,77 +93,59 @@
+ 
+   void
+   begin(uint64_t seqId, unsigned offset) {
+-    accumulated_value_ = 0;
+     seq_id_begin = seqId;
+     occlusion_counter_begin = offset;
+-    seq_id_end = ~0uLL;
+-    occlusion_counter_end = ~0uLL;
+   }
+ 
+   void
+   end(uint64_t seqId, unsigned offset) {
+-    seq_id_end = seqId;
+     occlusion_counter_end = offset;
+-    if (seq_id_begin == seq_id_end && occlusion_counter_begin == occlusion_counter_end) {
+-      seq_id_issued = seq_id_end;
+-    }
++    // Earlier command chunks may retire while the encoder records the end.
++    seq_id_end.store(seqId, std::memory_order_release);
++    if (seq_id_begin == seqId && occlusion_counter_begin == offset)
++      ready_.store(true, std::memory_order_release);
+   }
+ 
+   uint64_t queryEndAt() {
+-    return seq_id_end;
++    return seq_id_end.load(std::memory_order_relaxed);
+   };
+ 
+   void
+   issue(uint64_t seqId, uint64_t const *readbackBuffer, unsigned numResults) {
++    const auto endSeqId = seq_id_end.load(std::memory_order_acquire);
+     assert(seqId >= seq_id_begin);
+-    assert(seqId <= seq_id_end);
++    assert(seqId <= endSeqId);
+ 
+-    /*
+-     * A query may span multiple command chunks and end in a chunk with
+-     * no visibility-result samples. The completion-only chunk must still
+-     * advance seq_id_issued once that command buffer has completed.
+-     */
+-    if (numResults == 0) {
+-      seq_id_issued = seqId;
+-      return;
++    if (numResults) {
++      uint64_t const *start = seqId == seq_id_begin ? readbackBuffer + occlusion_counter_begin : readbackBuffer;
++      uint64_t const *end = seqId == endSeqId ? readbackBuffer + occlusion_counter_end : readbackBuffer + numResults;
++      assert(start <= end);
++      while (start != end) {
++        accumulated_value_ += *start;
++        start++;
++      }
+     }
+-
+-    uint64_t const *start = seqId == seq_id_begin ? readbackBuffer + occlusion_counter_begin : readbackBuffer;
+-    uint64_t const *end = seqId == seq_id_end ? readbackBuffer + occlusion_counter_end : readbackBuffer + numResults;
+-    assert(start <= end);
+-    while (start != end) {
+-      accumulated_value_ += *start;
+-      start++;
+-    }
+-    seq_id_issued = seqId;
++    // An ending chunk without visibility samples still publishes the count.
++    if (seqId == endSeqId)
++      ready_.store(true, std::memory_order_release);
+   }
+ 
+   bool
+   getValue(uint64_t *value) {
+-    if (seq_id_end <= seq_id_issued) {
++    if (ready_.load(std::memory_order_acquire)) {
+       *value = accumulated_value_;
+       return true;
+     }
+     return false;
+   }
+ 
+-  void
+-  reset() {
+-    accumulated_value_ = 0;
+-    seq_id_begin = ~0uLL;
+-    occlusion_counter_begin = ~0uLL;
+-    seq_id_end = ~0uLL;
+-    occlusion_counter_end = ~0uLL;
+-    seq_id_issued = 0;
+-  };
+-
+ private:
+   uint64_t accumulated_value_ = 0;
+   uint64_t seq_id_begin = ~0uLL;
+   uint64_t occlusion_counter_begin = ~0uLL;
+-  uint64_t seq_id_end = ~0uLL;
++  std::atomic<uint64_t> seq_id_end = ~0uLL;
+   uint64_t occlusion_counter_end = ~0uLL;
+-  uint64_t seq_id_issued = 0;
++  std::atomic<bool> ready_ = false;
+   std::atomic<uint32_t> refcount_ = {0u};
+ };
+ 
+@@ -222,20 +204,21 @@
+ 
+   bool
+   getValue(uint64_t *value) {
+-    if (cached_value_ == ~0ull)
++    const auto timestamp = cached_value_.load(std::memory_order_relaxed);
++    if (timestamp == ~0ull)
+       return false;
+ 
+-    *value = cached_value_;
++    *value = timestamp;
+     return true;
+   }
+ 
+   void
+   issue(uint64_t sampled_data) {
+-    cached_value_ = sampled_data;
++    cached_value_.store(sampled_data, std::memory_order_relaxed);
+   }
+ 
+ private:
+-  uint64_t cached_value_ = ~0ull;
++  std::atomic<uint64_t> cached_value_ = ~0ull;
+   std::atomic<uint32_t> refcount_ = {0u};
+ };
+ 
+@@ -277,15 +260,12 @@
+ class TimestampReadbackCBuf {
+ public:
+   TimestampReadbackCBuf(
+-      WMT::Device device, WMT::CommandBuffer cmdbuf, uint64_t num_samples, TimestampQueryList &&queries
++      WMT::Device, WMT::CommandBuffer cmdbuf, uint64_t, TimestampQueryList &&queries
+   ) :
+       queries_(std::move(queries)),
+-      num_samples_(num_samples),
+       cmdbuf_(cmdbuf) {}
+ 
+   ~TimestampReadbackCBuf() {
+-    // TODO: small_vector opt
+-    std::vector<uint64_t> results(num_samples_);
+     /**
+     There is no implicit relationship between `gpuEndTime` and order of commit, but we still want a later issued query
+     to return a timestamp greater or equal to previous ones, so check and use maximum.
+@@ -295,9 +275,8 @@
+     */
+     thread_local uint64_t latest_ts_on_finish_thread = 0;
+     latest_ts_on_finish_thread = std::max(cmdbuf_.gpuEndTime(), latest_ts_on_finish_thread);
+-    std::fill(results.begin(), results.end(), latest_ts_on_finish_thread);
+-    for (const auto &[query, sample_index] : queries_) {
+-      query->issue(results[sample_index]);
++    for (const auto &entry : queries_) {
++      entry.first->issue(latest_ts_on_finish_thread);
+     }
+   }
+ 
+@@ -311,7 +290,6 @@
+ 
+ private:
+   TimestampQueryList queries_;
+-  uint64_t num_samples_;
+   WMT::CommandBuffer cmdbuf_;
+ };
+ 

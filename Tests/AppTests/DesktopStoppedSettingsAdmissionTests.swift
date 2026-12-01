@@ -32,12 +32,16 @@ private final class ControlledStoppedSettings:
   var committed: VMConfiguration?
   var pending: CheckedContinuation<Void, Never>?
 
-  func update(in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64)
+  func update(
+    in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64,
+    nestedVirtualization: Bool?
+  )
     async throws -> VMConfiguration
   {
     calls += 1
     let result = try await NativeDesktopHardwareSettings().update(
-      in: directory, expected: expected, cpuCount: cpuCount, memoryBytes: memoryBytes)
+      in: directory, expected: expected, cpuCount: cpuCount, memoryBytes: memoryBytes,
+      nestedVirtualization: nestedVirtualization)
     return try await completed(result)
   }
 
@@ -380,6 +384,27 @@ private final class ControlledStoppedSettings:
     session.errorMessage = "Unrelated newer operation"
     #expect(session.canPresentOperationError)
     withExtendedLifetime((owner, replacement)) {}
+  }
+
+  @Test func windowsSetupNetworkButtonOpensStoppedSettingsWithoutSaving() async throws {
+    let fixture = try await fixture(windows: true)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let service = ControlledStoppedSettings()
+    let catalog = ControlledUnavailableNetwork()
+    catalog.release()
+    let (session, owner) = try await selected(fixture, service: service, catalog: catalog)
+    session.state = .running
+    session.showWindowsSetupNetworkSettings()
+    #expect(catalog.calls == 0 && owner.activationRequests == 0 && !session.editingNetwork)
+
+    session.state = .stopped
+    session.showWindowsSetupNetworkSettings()
+    try await settle(session)
+    #expect(catalog.calls == 1 && owner.activationRequests == 1)
+    #expect(session.editingNetwork && session.networkConfiguration == fixture.original)
+    #expect(session.networkSharedPermission == nil && service.calls == 0)
+    #expect(try Data(contentsOf: fixture.registration) == fixture.bytes)
+    withExtendedLifetime(owner) {}
   }
 
   @Test(arguments: ["owner-aba", "configuration-aba"])

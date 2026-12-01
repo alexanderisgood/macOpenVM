@@ -1,0 +1,401 @@
+--- a/server/render_context.c
++++ b/server/render_context.c
+@@ -147,7 +147,7 @@
+    if (req->size > sizeof(req->cmd)) {
+       cmd = malloc(req->size);
+       if (!cmd)
+-         return true;
++         return false;
+ 
+       const size_t inlined = sizeof(req->cmd);
+       const size_t remain = req->size - inlined;
+@@ -231,6 +231,8 @@
+       return false;
+ 
+    const struct render_context_op_init_request *req = &request->init;
++   if (req->shmem_size < sizeof(*ctx->shmem_timelines))
++      return false;
+    const int timeline_count = req->shmem_size / sizeof(*ctx->shmem_timelines);
+    const int shmem_fd = fds[0];
+    const int fence_eventfd = fd_count == 2 ? fds[1] : -1;
+--- a/server/render_socket.c
++++ b/server/render_socket.c
+@@ -108,6 +108,7 @@
+    enum socket_state state = SOCKET_STATE_FIRST_MSG;
+    struct render_context_socket_header hdr = {0};
+    ssize_t want = sizeof(hdr);
++   const size_t max_len = msg->msg_iov[0].iov_len;
+    struct msghdr _msg = {
+       .msg_iov =
+          &(struct iovec){
+@@ -118,7 +119,7 @@
+       .msg_control = msg->msg_control,
+       .msg_controllen = msg->msg_controllen,
+    };
+-   socklen_t _msg_controllen;
++   socklen_t _msg_controllen = 0;
+ 
+    assert(msg->msg_iovlen == 1);
+ 
+@@ -130,31 +131,24 @@
+             continue;
+ 
+          render_log("failed to receive message: %s", strerror(errno));
+-         return false;
++         goto fail_close_fds;
+       }
+       if (unlikely(s == 0)) {
+          /* Peer closed the socket. */
+          render_log("socket disconnected");
+-         return false;
++         goto fail_close_fds;
+       }
+ 
+       if (state == SOCKET_STATE_FIRST_MSG) {
+          _msg_controllen = _msg.msg_controllen;
++         _msg.msg_control = NULL;
++         _msg.msg_controllen = 0;
+          state = SOCKET_STATE_HEADER;
+-      } else {
+-         /* retain the cmsg from first message */
+-         assert(_msg.msg_controllen == 0);
+       }
+ 
+       if (unlikely(_msg.msg_flags & MSG_CTRUNC)) {
+          render_log("failed to receive message: truncated");
+-
+-         int fd_count;
+-         const int *fds = get_received_fds(&_msg, &fd_count);
+-         for (int i = 0; i < fd_count; i++)
+-            close(fds[i]);
+-
+-         return false;
++         goto fail_close_fds;
+       }
+ 
+       if (s <= want) {
+@@ -168,15 +162,35 @@
+       }
+ 
+       if (!want && state == SOCKET_STATE_HEADER) {
+-         want = ntohl(hdr.length);
++         const uint32_t payload_len = ntohl(hdr.length);
++         if (unlikely(payload_len == 0 || (size_t)payload_len > max_len)) {
++            render_log("invalid message length %u (max %zu)", payload_len, max_len);
++            goto fail_close_fds;
++         }
++         want = (ssize_t)payload_len;
+          _msg.msg_iov[0].iov_base = msg->msg_iov[0].iov_base;
+-         _msg.msg_iov[0].iov_len = want;
++         _msg.msg_iov[0].iov_len = payload_len;
+          state = SOCKET_STATE_DATA;
+       } else if (!want && state == SOCKET_STATE_DATA) {
+          msg->msg_controllen = _msg_controllen;
+          break;
+       }
+    } while (true);
++
++   return true;
++
++fail_close_fds:
++   if (_msg_controllen > 0) {
++      struct msghdr saved = {
++         .msg_control = msg->msg_control,
++         .msg_controllen = _msg_controllen,
++      };
++      int fd_count = 0;
++      const int *fds = get_received_fds(&saved, &fd_count);
++      for (int i = 0; i < fd_count; i++)
++         close(fds[i]);
++   }
++   return false;
+ #else
+    do {
+       const ssize_t s = recvmsg(socket->fd, msg, MSG_CMSG_CLOEXEC);
+--- a/src/neptune/npt_context.c
++++ b/src/neptune/npt_context.c
+@@ -134,6 +134,49 @@
+    struct npt_resource *res = entry ? entry->data : NULL;
+    mtx_unlock(&ctx->resource_mutex);
+    return res;
++}
++
++int
++npt_context_wait_dup_resource_fd(struct npt_context *ctx,
++                                 uint32_t res_id,
++                                 enum virgl_resource_fd_type expected_type,
++                                 uint64_t timeout_ms)
++{
++   mtx_lock(&ctx->resource_mutex);
++   const struct hash_entry *entry =
++      _mesa_hash_table_search(ctx->resource_table, &res_id);
++   if (unlikely(!entry)) {
++      struct timespec deadline;
++      clock_gettime(CLOCK_MONOTONIC, &deadline);
++      uint64_t ns = (uint64_t)deadline.tv_nsec + (timeout_ms % 1000ull) * 1000000ull;
++      deadline.tv_sec += (time_t)(timeout_ms / 1000ull + ns / 1000000000ull);
++      deadline.tv_nsec = (long)(ns % 1000000000ull);
++
++      const struct npt_ring *self = npt_ring_current();
++      ctx->resource_waiters++;
++      while (!entry && !ctx->cs_fatal_error && !(self && !self->started)) {
++         struct timespec now;
++         clock_gettime(CLOCK_MONOTONIC, &now);
++         int64_t rem_sec = (int64_t)deadline.tv_sec - (int64_t)now.tv_sec;
++         int64_t rem_ns = (int64_t)deadline.tv_nsec - (int64_t)now.tv_nsec;
++         if (rem_sec < 0 || (rem_sec == 0 && rem_ns <= 0))
++            break;
++         uint64_t wait_ns = (uint64_t)rem_sec * 1000000000ull + (uint64_t)rem_ns;
++         int rc = npt_cnd_wait_rel_ns(&ctx->resource_cond, &ctx->resource_mutex,
++                                      wait_ns);
++         entry = _mesa_hash_table_search(ctx->resource_table, &res_id);
++         if (rc != thrd_success)
++            break;
++      }
++      ctx->resource_waiters--;
++   }
++
++   int dup_fd = -1;
++   struct npt_resource *res = entry ? entry->data : NULL;
++   if (res && res->fd_type == expected_type && res->u.fd >= 0)
++      dup_fd = dup(res->u.fd);
++   mtx_unlock(&ctx->resource_mutex);
++   return dup_fd;
+ }
+ 
+ struct npt_resource *
+@@ -1384,6 +1427,10 @@
+       cnd_broadcast(&ctx->resource_cond);
+    mtx_unlock(&ctx->resource_mutex);
+ 
++   mtx_lock(&ctx->object_mutex);
++   cnd_broadcast(&ctx->object_cond);
++   mtx_unlock(&ctx->object_mutex);
++
+    /* Wake any ring thread parked in WAIT_VIRTQUEUE_SEQNO or idle so
+     * it observes the fatal flag (both waits share ring->mutex/cond). */
+    npt_context_wake_rings(ctx, npt_ring_wake);
+@@ -1533,7 +1580,7 @@
+       npt_dispatch_command(dispatch);
+       /* Event handles the decode substituted stay pinned for the
+        * duration of the call they were passed to. */
+-      npt_event_unpin_dispatched(ctx);
++      npt_event_unpin_dispatched(ctx, dec);
+    } else {
+       npt_cs_decoder_read(dec, sizeof(peek), &peek, sizeof(peek));
+       if (!npt_transport_dispatch(ctx, dispatch, dec, enc, &peek)) {
+@@ -1575,12 +1622,20 @@
+ 
+       if (likely(group != 0)) {
+          npt_dispatch_command(dispatch);
+-         npt_event_unpin_dispatched(ctx);
++         npt_event_unpin_dispatched(ctx, dec);
+       } else {
+          struct npt_command_header hdr;
+          memcpy(&hdr, dec->cur, sizeof(hdr));
+          dec->cur += sizeof(hdr);
+-         if (unlikely(!npt_transport_dispatch(ctx, dispatch, dec, enc, &hdr))) {
++         if (likely(hdr.cmd_type ==
++                    NPT_TRANSPORT_CMD_TYPE(NPT_TRANSPORT_SUBGROUP_COM,
++                                           NPT_TRANSPORT_COM_RELEASE) &&
++                    hdr.cmd_size >= sizeof(hdr) &&
++                    (hdr.cmd_size - sizeof(hdr)) <
++                       sizeof(struct npt_cmd_com_release_wait))) {
++            if (hdr.object_id)
++               npt_context_release_object_ordered(ctx, hdr.object_id, NULL, 0);
++         } else if (unlikely(!npt_transport_dispatch(ctx, dispatch, dec, enc, &hdr))) {
+             npt_log("unhandled transport command: cmd_type=0x%08x", hdr.cmd_type);
+             npt_cs_decoder_set_fatal(dec);
+             return false;
+@@ -1851,6 +1906,15 @@
+    pb->virgl_format = virgl_format;
+ 
+    mtx_lock(&ctx->pending_blob_mutex);
++   struct hash_entry *existing =
++      _mesa_hash_table_search(ctx->pending_blob_table, &pb->blob_id);
++   if (unlikely(existing)) {
++      struct npt_pending_blob *old = existing->data;
++      _mesa_hash_table_remove(ctx->pending_blob_table, existing);
++      if (old->fd >= 0)
++         close(old->fd);
++      free(old);
++   }
+    _mesa_hash_table_insert(ctx->pending_blob_table, &pb->blob_id, pb);
+    mtx_unlock(&ctx->pending_blob_mutex);
+ 
+--- a/src/neptune/npt_context.h
++++ b/src/neptune/npt_context.h
+@@ -330,6 +330,14 @@
+ npt_context_wait_resource(struct npt_context *ctx,
+                           uint32_t res_id,
+                           uint64_t timeout_ms);
++
++/* Wait for res_id and dup(res->u.fd) while holding resource_mutex so a
++ * concurrent destroy_resource cannot free res or close its fd mid-dup. */
++int
++npt_context_wait_dup_resource_fd(struct npt_context *ctx,
++                                 uint32_t res_id,
++                                 enum virgl_resource_fd_type expected_type,
++                                 uint64_t timeout_ms);
+ 
+ static inline struct npt_resource *
+ npt_context_get_resource(struct npt_context *ctx, uint32_t res_id)
+--- a/src/neptune/npt_cs.h
++++ b/src/neptune/npt_cs.h
+@@ -240,6 +240,7 @@
+     * ring's dispatch raised concurrently. */
+    bool handle_miss;
+    bool saved_state_valid;
++   uint32_t event_cmd_pin_count;
+ 
+    struct npt_cs_decoder_saved_state saved_state;
+    struct npt_cs_decoder_temp_pool temp_pool;
+--- a/src/neptune/npt_event.c
++++ b/src/neptune/npt_event.c
+@@ -655,13 +655,13 @@
+  * Substitution and dispatch run on the same thread, so the pin list is
+  * thread-local; npt_context_dispatch_one_command drains it. */
+ #define NPT_EVENT_MAX_PINS_PER_CMD 8
+-_Thread_local unsigned npt_event_cmd_pin_count;
+ static _Thread_local struct npt_event_proxy *event_cmd_pin_prs[NPT_EVENT_MAX_PINS_PER_CMD];
+ 
+ void
+-npt_event_unpin_dispatched_slow(struct npt_context *ctx)
++npt_event_unpin_dispatched_slow(struct npt_context *ctx,
++                                struct npt_cs_decoder *dec)
+ {
+-   const unsigned count = npt_event_cmd_pin_count;
++   const unsigned count = dec->event_cmd_pin_count;
+    if (!count)
+       return;
+ 
+@@ -669,7 +669,7 @@
+    for (unsigned i = 0; i < count; i++)
+       npt_event_proxy_unref_locked(ctx, event_cmd_pin_prs[i], NULL);
+    mtx_unlock(&ctx->event_mutex);
+-   npt_event_cmd_pin_count = 0;
++   dec->event_cmd_pin_count = 0;
+ }
+ 
+ /* Out-of-line so npt_cs.h doesn't need npt_context.h (header cycle). */
+@@ -681,17 +681,18 @@
+       return NULL;
+ 
+    struct npt_context *ctx = npt_context_from_dispatch(dispatch);
++   struct npt_cs_decoder *dec = dispatch->decoder;
+    const uint64_t token = (uint64_t)id;
+-   if (!ctx || !ctx->event_proxies)
++   if (!ctx || !ctx->event_proxies || !dec)
+       return NULL;
+ 
+    mtx_lock(&ctx->event_mutex);
+    struct npt_event_proxy *pr = lookup_locked(ctx, token);
+    void *ret = pr ? event_fd_signal_handle(&pr->proxy) : NULL;
+    if (pr) {
+-      if (npt_event_cmd_pin_count < NPT_EVENT_MAX_PINS_PER_CMD) {
++      if (dec->event_cmd_pin_count < NPT_EVENT_MAX_PINS_PER_CMD) {
+          pr->refcount++;
+-         event_cmd_pin_prs[npt_event_cmd_pin_count++] = pr;
++         event_cmd_pin_prs[dec->event_cmd_pin_count++] = pr;
+       } else {
+          /* No command carries this many event args; keep the handle
+           * usable but loudly unpinned rather than corrupt the list. */
+--- a/src/neptune/npt_event.h
++++ b/src/neptune/npt_event.h
+@@ -12,6 +12,7 @@
+ #define NPT_EVENT_H
+ 
+ #include "npt_common.h"
++#include "npt_cs.h"
+ 
+ struct npt_context;
+ 
+@@ -134,15 +135,18 @@
+ 
+ /* Drop the pins npt_event_replace_by_token took while decoding the
+  * current command.  Call after every dispatched command, on the decode
+- * thread that ran it.  Inline fast-path avoids a cross-TU call when no
+- * event handles were substituted (the 99.99% common case). */
+-extern _Thread_local unsigned npt_event_cmd_pin_count;
+-void npt_event_unpin_dispatched_slow(struct npt_context *ctx);
++ * thread that ran it.  Store pin count on the decoder's hot cache line
++ * instead of an extern _Thread_local variable (avoids _tlv_get_addr
++ * calls on macOS for every dispatched command). */
++struct npt_cs_decoder;
++void npt_event_unpin_dispatched_slow(struct npt_context *ctx,
++                                     struct npt_cs_decoder *dec);
+ static inline void
+-npt_event_unpin_dispatched(struct npt_context *ctx)
++npt_event_unpin_dispatched(struct npt_context *ctx,
++                           struct npt_cs_decoder *dec)
+ {
+-   if (unlikely(npt_event_cmd_pin_count))
+-      npt_event_unpin_dispatched_slow(ctx);
++   if (unlikely(dec->event_cmd_pin_count))
++      npt_event_unpin_dispatched_slow(ctx, dec);
+ }
+ 
+ struct npt_dispatch_context;
+--- a/src/neptune/npt_ring.c
++++ b/src/neptune/npt_ring.c
+@@ -342,8 +342,8 @@
+  * decode burst to avoid per-command seq_cst store+load stalls and
+  * head cache-line bouncing with the guest producer.  Always publishes
+  * at end of batch, before blocking waits, and every N commands/bytes. */
+-#define NPT_RING_PUBLISH_MAX_CMDS  32u
+-#define NPT_RING_PUBLISH_MAX_BYTES 4096u
++#define NPT_RING_PUBLISH_MAX_CMDS  128u
++#define NPT_RING_PUBLISH_MAX_BYTES 16384u
+ 
+ static bool
+ npt_ring_submit_cmd(struct npt_ring *ring,
+@@ -687,6 +687,10 @@
+    if (ctx->resource_waiters)
+       cnd_broadcast(&ctx->resource_cond);
+    mtx_unlock(&ctx->resource_mutex);
++
++   mtx_lock(&ctx->object_mutex);
++   cnd_broadcast(&ctx->object_cond);
++   mtx_unlock(&ctx->object_mutex);
+ 
+    thrd_join(ring->thread, NULL);
+ 
+--- a/src/neptune/npt_shared.c
++++ b/src/neptune/npt_shared.c
+@@ -275,14 +275,13 @@
+       return NPT_E_INVALIDARG;
+    }
+ 
+-   /* Wait for the attach-forwarded resource (signaled immediately when
+-    * import/create inserts into resource_table).  Same-context opens hit
+-    * immediately without waiting. */
+-   struct npt_resource *res =
+-      npt_context_wait_resource(ctx, cmd->res_id, NPT_SHARED_ATTACH_WAIT_MS);
+-   if (!res || res->fd_type != NPT_SHARED_FD_TYPE || res->u.fd < 0) {
+-      npt_log("shared: open: res_id %u not attached (found=%d type=%d)",
+-              cmd->res_id, res != NULL, res ? (int)res->fd_type : -1);
++   /* Wait for the attach-forwarded resource and dup its fd atomically under
++    * resource_mutex so a concurrent destroy_resource can't free res or close
++    * res->u.fd mid-call. */
++   int dup_fd = npt_context_wait_dup_resource_fd(
++      ctx, cmd->res_id, NPT_SHARED_FD_TYPE, NPT_SHARED_ATTACH_WAIT_MS);
++   if (dup_fd < 0) {
++      npt_log("shared: open: res_id %u not attached or invalid", cmd->res_id);
+       return NPT_E_INVALIDARG;
+    }
+ 
+@@ -309,13 +308,8 @@
+       desc.planes[i].pitch = cmd->export_info.planes[i].pitch;
+    }
+    desc.size = cmd->export_info.allocation_size;
++   desc.fd = dup_fd;
+ 
+-   /* The import dup()s the fd internally; hold our own reference so a
+-    * concurrent resource destroy can't invalidate res->u.fd mid-call. */
+-   desc.fd = dup(res->u.fd);
+-   if (desc.fd < 0)
+-      return NPT_E_FAIL;
+-
+    void *texture = NULL;
+    HRESULT hr;
+    if (is_d3d12) {

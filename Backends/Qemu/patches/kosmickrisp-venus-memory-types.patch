@@ -1,0 +1,132 @@
+Keep optimal Vulkan images on a Metal heap under Venus
+
+KosmicKrisp imports host pointers as Metal buffers. Venus uses that import
+path for mappable memory, including the original combined memory type.
+Advertise a device-only type for optimal images and reserve pointer imports
+for the mappable type. Both types draw from the same physical Metal heap
+budget. Ordinary device allocations keep their internal CPU mapping.
+
+Base Mesa 26.3.1. See https://github.com/utmapp/UTM/issues/8011 for the
+independent crash investigation.
+
+--- a/src/kosmickrisp/vulkan/kk_physical_device.h
++++ b/src/kosmickrisp/vulkan/kk_physical_device.h
+@@ -33,6 +33,11 @@
+    VkMemoryHeapFlags flags;
+    uint64_t (*budget)(struct kk_physical_device *pdev);
+    uint64_t (*used)(struct kk_physical_device *pdev);
++};
++
++enum kk_memory_type {
++   KK_MEMORY_TYPE_DEVICE,
++   KK_MEMORY_TYPE_SHARED,
+ };
+ 
+ struct kk_device_info {
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -1188,13 +1188,23 @@
+       .used = kk_get_sysmem_heap_used,
+    };
+ 
+-   pdev->mem_types[pdev->mem_type_count++] = (VkMemoryType){
++   /* A host pointer can back a Metal buffer but cannot back a Metal heap.
++    * Keep optimal images on the device-only type so they can share a real
++    * heap even when a virtual GPU imports every mappable allocation.
++    */
++   pdev->mem_types[KK_MEMORY_TYPE_DEVICE] = (VkMemoryType){
++      .propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
++      .heapIndex = sysmem_heap_idx,
++   };
++   pdev->mem_types[KK_MEMORY_TYPE_SHARED] = (VkMemoryType){
+       .propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                        VK_MEMORY_PROPERTY_HOST_CACHED_BIT |
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+       .heapIndex = sysmem_heap_idx,
+    };
++
++   pdev->mem_type_count = KK_MEMORY_TYPE_SHARED + 1;
+ 
+    assert(pdev->mem_heap_count <= ARRAY_SIZE(pdev->mem_heaps));
+    assert(pdev->mem_type_count <= ARRAY_SIZE(pdev->mem_types));
+--- a/src/kosmickrisp/vulkan/kk_device_memory.c
++++ b/src/kosmickrisp/vulkan/kk_device_memory.c
+@@ -70,7 +70,6 @@
+    VkMemoryHostPointerPropertiesEXT *pMemoryHostPointerProperties)
+ {
+    VK_FROM_HANDLE(kk_device, dev, device);
+-   struct kk_physical_device *pdev = kk_device_physical(dev);
+ 
+    switch (handleType) {
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT:
+@@ -80,7 +79,7 @@
+       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+    }
+    pMemoryHostPointerProperties->memoryTypeBits =
+-      BITFIELD_MASK(pdev->mem_type_count);
++      BITFIELD_BIT(KK_MEMORY_TYPE_SHARED);
+ 
+    return VK_SUCCESS;
+ }
+@@ -96,6 +95,10 @@
+       pAllocateInfo->pNext, IMPORT_MEMORY_METAL_HANDLE_INFO_EXT);
+    const VkImportMemoryHostPointerInfoEXT *host_info = vk_find_struct_const(
+       pAllocateInfo->pNext, IMPORT_MEMORY_HOST_POINTER_INFO_EXT);
++
++   if (host_info && host_info->handleType &&
++       pAllocateInfo->memoryTypeIndex != KK_MEMORY_TYPE_SHARED)
++      return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+ 
+    // TODO_KOSMICKRISP Do the actual memory allocation with alignment requirements
+    uint32_t alignment = (1ULL << 12);
+--- a/src/kosmickrisp/vulkan/kk_image.c
++++ b/src/kosmickrisp/vulkan/kk_image.c
+@@ -664,20 +664,15 @@
+                                  VkMemoryRequirements2 *pMemoryRequirements)
+ {
+    struct kk_physical_device *pdev = kk_device_physical(dev);
+-   uint32_t memory_types = (1 << pdev->mem_type_count) - 1;
+-
+-   /* Remove non host visible heaps from the types for host image copy in case
+-    * of potential issues. This should be removed when we get ReBAR.
++   uint32_t memory_types = BITFIELD_MASK(pdev->mem_type_count);
++
++   /* Optimal images require an actual Metal heap. Ordinary device-only
++    * allocations still have an internal CPU mapping for host image copy.
+     */
+-   if (image->vk.usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT) {
+-      for (uint32_t i = 0; i < pdev->mem_type_count; i++) {
+-         if (!(pdev->mem_types[i].propertyFlags &
+-               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+-            memory_types &= ~BITFIELD_BIT(i);
+-      }
+-   }
+-
+-   // TODO hope for the best?
++   if (image->vk.tiling == VK_IMAGE_TILING_OPTIMAL)
++      memory_types = BITFIELD_BIT(KK_MEMORY_TYPE_DEVICE);
++   else if (image->vk.usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT)
++      memory_types = BITFIELD_BIT(KK_MEMORY_TYPE_SHARED);
+ 
+    uint64_t size_B = 0;
+    uint32_t align_B = 0;
+@@ -852,7 +847,8 @@
+                                &plane_align_B);
+    *offset_B = align64(*offset_B, plane_align_B);
+ 
+-   assert(plane->layout.linear || mem->bo->mtl_handle);
++   if (!plane->layout.linear && !mem->bo->mtl_handle)
++      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+ 
+    /* Linear textures in Metal need to be allocated through a buffer... */
+    plane->mem = mem;
+@@ -958,7 +954,7 @@
+       const VkBindMemoryStatusKHR *status =
+          vk_find_struct_const(pBindInfos[i].pNext, BIND_MEMORY_STATUS_KHR);
+       if (status != NULL && status->pResult != NULL)
+-         *status->pResult = VK_SUCCESS;
++         *status->pResult = result;
+ 
+       if (first_error_or_success == VK_SUCCESS)
+          first_error_or_success = result;

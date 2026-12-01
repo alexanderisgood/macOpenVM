@@ -1,0 +1,164 @@
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -24,9 +24,88 @@
+ #include "dxgi_interfaces.h"
+ #include "dxmt_format.hpp"
+ #include "log/log.hpp"
++#include <bit>
++#include <limits>
+ #include <map>
+ 
+ namespace dxmt {
++
++#ifdef DXMT_NATIVE
++HRESULT PopulateWMTTextureInfo(WMT::Device device, WMTTextureInfo &info, const D3D12_RESOURCE_DESC &desc);
++
++static constexpr UINT64 InvalidAllocationSize = std::numeric_limits<UINT64>::max();
++
++static UINT64
++AlignAllocationSize(UINT64 size, UINT64 alignment) {
++  const UINT64 mask = alignment - 1;
++  return size <= InvalidAllocationSize - mask ? (size + mask) & ~mask : InvalidAllocationSize;
++}
++
++static bool
++ValidTextureAllocationDescription(const D3D12_RESOURCE_DESC &desc) {
++  const UINT64 max_2d = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
++  const UINT64 max_3d = D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION;
++  if (desc.Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN || desc.SampleDesc.Quality || !desc.Width ||
++      !desc.Height || !desc.DepthOrArraySize || !desc.SampleDesc.Count)
++    return false;
++  if ((desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) &&
++      (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL))
++    return false;
++  UINT64 mip_extent = desc.Width | desc.Height;
++  switch (desc.Dimension) {
++  case D3D12_RESOURCE_DIMENSION_TEXTURE1D:
++    if (desc.Width > D3D12_REQ_TEXTURE1D_U_DIMENSION || desc.Height != 1 || desc.SampleDesc.Count != 1 ||
++        desc.DepthOrArraySize > D3D12_REQ_TEXTURE1D_ARRAY_AXIS_DIMENSION)
++      return false;
++    break;
++  case D3D12_RESOURCE_DIMENSION_TEXTURE2D:
++    if (desc.Width > max_2d || desc.Height > max_2d || desc.DepthOrArraySize > D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION)
++      return false;
++    if (desc.SampleDesc.Count > 1 &&
++        (desc.MipLevels != 1 || !(desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) ||
++         (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS))))
++      return false;
++    break;
++  case D3D12_RESOURCE_DIMENSION_TEXTURE3D:
++    if (desc.Width > max_3d || desc.Height > max_3d || desc.DepthOrArraySize > max_3d ||
++        desc.SampleDesc.Count != 1 || (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL))
++      return false;
++    mip_extent |= desc.DepthOrArraySize;
++    break;
++  default:
++    return false;
++  }
++  return desc.MipLevels <= std::bit_width(mip_extent);
++}
++
++static D3D12_RESOURCE_ALLOCATION_INFO
++NativeResourceAllocationInfo(WMT::Device device, const D3D12_RESOURCE_DESC &desc) {
++  const UINT64 alignment = desc.SampleDesc.Count > 1 ? D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT
++                                                     : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
++  const D3D12_RESOURCE_ALLOCATION_INFO invalid{InvalidAllocationSize, alignment};
++  if ((desc.Alignment && desc.Alignment != alignment) || (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER))
++    return invalid;
++  if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
++    if (!desc.Width || desc.Width > MTLDevice_maximumBufferLength(device) || desc.Height != 1 ||
++        desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || desc.Format != DXGI_FORMAT_UNKNOWN ||
++        desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality || desc.Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR ||
++        (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)))
++      return invalid;
++    return {AlignAllocationSize(desc.Width, alignment), alignment};
++  }
++  if (!ValidTextureAllocationDescription(desc) || desc.SampleDesc.Count > UINT8_MAX ||
++      !device.supportsTextureSampleCount(static_cast<uint8_t>(desc.SampleDesc.Count)))
++    return invalid;
++  WMTTextureInfo texture{};
++  if (FAILED(PopulateWMTTextureInfo(device, texture, desc)) || texture.pixel_format == WMTPixelFormatInvalid)
++    return invalid;
++  texture.options = static_cast<WMTResourceOptions>(WMTResourceStorageModePrivate | WMTResourceHazardTrackingModeTracked);
++  const auto metal = MTLDevice_heapTextureRequirements(device, &texture);
++  if (!metal.size || !metal.alignment || alignment % metal.alignment)
++    return invalid;
++  return {AlignAllocationSize(metal.size, alignment), alignment};
++}
++#endif
+ 
+ class MTLD3D12DeviceImpl : public MTLD3D12Object<ComObject<MTLD3D12Device>> {
+ 
+@@ -395,8 +474,24 @@
+ 
+ #ifdef DXMT_NATIVE
+   D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE
+-  GetResourceAllocationInfo(UINT, UINT, const D3D12_RESOURCE_DESC *) override {
+-    return {std::numeric_limits<UINT64>::max(), D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};
++  GetResourceAllocationInfo(UINT visibleMask, UINT count, const D3D12_RESOURCE_DESC *descriptions) override {
++    const D3D12_RESOURCE_ALLOCATION_INFO invalid{InvalidAllocationSize, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};
++    if (visibleMask > 1 || !count || !descriptions)
++      return invalid;
++    const auto metal = GetMTLDevice();
++    UINT64 size = 0;
++    UINT64 alignment = 0;
++    for (UINT i = 0; i < count; ++i) {
++      const auto resource = NativeResourceAllocationInfo(metal, descriptions[i]);
++      if (resource.SizeInBytes == InvalidAllocationSize)
++        return resource;
++      size = AlignAllocationSize(size, resource.Alignment);
++      if (size >= InvalidAllocationSize - resource.SizeInBytes)
++        return invalid;
++      size += resource.SizeInBytes;
++      alignment = std::max(alignment, resource.Alignment);
++    }
++    return {AlignAllocationSize(size, alignment), alignment};
+   }
+ 
+   D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -336,6 +336,22 @@
+   desc.usage = (MTLTextureUsage)info->usage;
+   desc.resourceOptions = to_metal_resource_options(info->options);
+ };
++
++#ifdef DXMT_NATIVE
++uint64_t
++MTLDevice_maximumBufferLength(obj_handle_t device) {
++  return [(id<MTLDevice>)device maxBufferLength];
++}
++
++struct WMTSizeAndAlignment
++MTLDevice_heapTextureRequirements(obj_handle_t device, struct WMTTextureInfo *info) {
++  MTLTextureDescriptor *descriptor = [[MTLTextureDescriptor alloc] init];
++  fill_texture_descriptor(descriptor, info);
++  MTLSizeAndAlign result = [(id<MTLDevice>)device heapTextureSizeAndAlignWithDescriptor:descriptor];
++  [descriptor release];
++  return (struct WMTSizeAndAlignment){result.size, result.align};
++}
++#endif
+ 
+ void
+ extract_texture_descriptor(id<MTLTexture> desc, struct WMTTextureInfo *info) {
+--- a/src/winemetal/winemetal.h
++++ b/src/winemetal/winemetal.h
+@@ -533,6 +533,18 @@
+ 
+ WINEMETAL_API obj_handle_t MTLDevice_newTexture(obj_handle_t device, struct WMTTextureInfo *info);
+ 
++#ifdef DXMT_NATIVE
++struct WMTSizeAndAlignment {
++  uint64_t size;
++  uint64_t alignment;
++};
++
++WINEMETAL_API uint64_t MTLDevice_maximumBufferLength(obj_handle_t device);
++WINEMETAL_API struct WMTSizeAndAlignment MTLDevice_heapTextureRequirements(
++    obj_handle_t device, struct WMTTextureInfo *info
++);
++#endif
++
+ WINEMETAL_API obj_handle_t
+ MTLBuffer_newTexture(obj_handle_t buffer, struct WMTTextureInfo *info, uint64_t offset, uint64_t bytes_per_row);
+ 

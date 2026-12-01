@@ -81,7 +81,7 @@ import Testing
           : "26674b130d910136b31c7c576277639e8b4c5bc2bc499165acb8f39919e58529"))
     #expect(
       accelerated.runtimeQemu.sha256
-        == "7e51d58e365454b9f01e9a21f60ea5fa2d64337185b52ee162a6fc669a0fac66")
+        == "206ce78410f95197046d88b7fdf3e84ab11fa9d879f5adf0743dc2b94d6b0c28")
     #expect(ordinary.runtimeQemu != selected.runtimeQemu)
     #expect(accelerated.runtimeQemu != selected.runtimeQemu)
     let ordinaryAfter = try QemuRegisteredCatalog.registeredEvaluation(

@@ -1,0 +1,295 @@
+--- a/ui/egl-context.c
++++ b/ui/egl-context.c
+@@ -25,19 +25,28 @@
+    return ctx;
+ }
+ 
++static _Thread_local EGLContext qemu_egl_current_ctx = EGL_NO_CONTEXT;
++
+ void qemu_egl_destroy_context(DisplayGLCtx *dgc, QEMUGLContext ctx)
+ {
++    if (ctx == qemu_egl_current_ctx) {
++        qemu_egl_current_ctx = EGL_NO_CONTEXT;
++    }
+     eglDestroyContext(qemu_egl_display, ctx);
+ }
+ 
+ int qemu_egl_make_context_current(DisplayGLCtx *dgc,
+                                   QEMUGLContext ctx)
+ {
+-   if (!eglMakeCurrent(qemu_egl_display,
+-                       EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
++    if (ctx != EGL_NO_CONTEXT && ctx == qemu_egl_current_ctx) {
++        return 0;
++    }
++    if (!eglMakeCurrent(qemu_egl_display,
++                        EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
+         error_report("egl: eglMakeCurrent failed: %s", qemu_egl_get_error_string());
+         return -1;
+-   }
++    }
++    qemu_egl_current_ctx = ctx;
+ 
+-   return 0;
++    return 0;
+ }
+--- a/ui/egl-headless.c
++++ b/ui/egl-headless.c
+@@ -449,7 +449,7 @@
+     /* macOS starts the VM loop on its own thread. Hand the EGL context over
+      * explicitly instead of leaving initialization's thread as its owner.
+      */
+-    eglMakeCurrent(qemu_egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++    qemu_egl_make_context_current(NULL, EGL_NO_CONTEXT);
+ #endif
+ }
+ 
+--- a/ui/mvo-metal-readback.m
++++ b/ui/mvo-metal-readback.m
+@@ -4,7 +4,66 @@
+ #import <Foundation/Foundation.h>
+ #import <Metal/Metal.h>
+ #include <dispatch/dispatch.h>
++#ifdef __aarch64__
++#include <arm_neon.h>
++#endif
+ 
++static inline void mvo_copy_streaming(uint8_t *dst, const uint8_t *src, size_t n)
++{
++#ifdef __aarch64__
++    if (n >= 256u) {
++        size_t misalign = (16u - ((uintptr_t)dst & 15u)) & 15u;
++        if (misalign) {
++            memcpy(dst, src, misalign);
++            dst += misalign;
++            src += misalign;
++            n -= misalign;
++        }
++        size_t blocks = n >> 7;
++        for (size_t i = 0; i < blocks; ++i) {
++            __builtin_prefetch(src + 256, 0, 0);
++            uint64x2_t v0, v1, v2, v3;
++            __asm__ volatile(
++                "ldp %q0, %q1, [%4]\n\t"
++                "ldp %q2, %q3, [%4, #32]\n\t"
++                "stnp %q0, %q1, [%5]\n\t"
++                "stnp %q2, %q3, [%5, #32]\n\t"
++                "ldp %q0, %q1, [%4, #64]\n\t"
++                "ldp %q2, %q3, [%4, #96]\n\t"
++                "stnp %q0, %q1, [%5, #64]\n\t"
++                "stnp %q2, %q3, [%5, #96]\n\t"
++                : "=&w"(v0), "=&w"(v1), "=&w"(v2), "=&w"(v3)
++                : "r"(src), "r"(dst)
++                : "memory"
++            );
++            src += 128;
++            dst += 128;
++        }
++        n &= 127u;
++        if (n >= 64u) {
++            uint64x2_t v0, v1, v2, v3;
++            __asm__ volatile(
++                "ldp %q0, %q1, [%4]\n\t"
++                "ldp %q2, %q3, [%4, #32]\n\t"
++                "stnp %q0, %q1, [%5]\n\t"
++                "stnp %q2, %q3, [%5, #32]\n\t"
++                : "=&w"(v0), "=&w"(v1), "=&w"(v2), "=&w"(v3)
++                : "r"(src), "r"(dst)
++                : "memory"
++            );
++            src += 64;
++            dst += 64;
++            n -= 64u;
++        }
++        if (n) {
++            memcpy(dst, src, n);
++        }
++        return;
++    }
++#endif
++    memcpy(dst, src, n);
++}
++
+ void *mvo_metal_retain(void *texture)
+ {
+     return [(id<MTLTexture>)texture retain];
+@@ -130,23 +189,27 @@
+                 return;
+             }
+             if (contiguous) {
+-                memcpy(dst + (uint64_t)line_begin * stride,
+-                       src + (uint64_t)line_begin * row,
+-                       (uint64_t)lines * stride);
++                mvo_copy_streaming(dst + (uint64_t)line_begin * stride,
++                                   src + (uint64_t)line_begin * row,
++                                   (uint64_t)lines * stride);
+             } else {
+                 for (uint32_t line = line_begin; line < line_end; ++line) {
+-                    memcpy(dst + (uint64_t)line * stride,
+-                           src + (uint64_t)line * row, row_bytes);
++                    mvo_copy_streaming(dst + (uint64_t)line * stride,
++                                       src + (uint64_t)line * row, row_bytes);
+                 }
+             }
+         });
+     } else if (contiguous) {
+-        memcpy(dst, src, (uint64_t)stride * height);
++        mvo_copy_streaming(dst, src, (uint64_t)stride * height);
+     } else {
+         for (uint32_t line = 0; line < height; ++line) {
+-            memcpy(dst + (uint64_t)line * stride, src + (uint64_t)line * row, row_bytes);
++            mvo_copy_streaming(dst + (uint64_t)line * stride,
++                               src + (uint64_t)line * row, row_bytes);
+         }
+     }
++#ifdef __aarch64__
++    __asm__ volatile("dmb ishst" ::: "memory");
++#endif
+     return true;
+ }
+ 
+--- a/ui/mvo-shared-frame.c
++++ b/ui/mvo-shared-frame.c
+@@ -16,7 +16,7 @@
+ enum { PACKET=80, READY=1, ATTACH=2, FRAME=3, ACK=4, REQUEST=5 };
+ enum { SNAPSHOT_SLOTS = 3, LEASED_SLOTS = 3 };
+ static const int64_t snapshot_max_age_ns = 33000000;
+-static const int64_t snapshot_refresh_interval_ns = 8000000;
++static const int64_t snapshot_refresh_interval_ns = 4000000;
+ struct MVOSharedFrameServer {
+     int listener, peer, output_fd[SNAPSHOT_SLOTS], input_fd[LEASED_SLOTS];
+     uint8_t *maps[SNAPSHOT_SLOTS];
+--- a/hw/display/virtio-gpu-virgl.c
++++ b/hw/display/virtio-gpu-virgl.c
+@@ -646,6 +646,8 @@
+                                 struct virtio_gpu_ctrl_command *cmd)
+ {
+     struct virtio_gpu_cmd_submit cs;
++    uint8_t stack_buf[4096];
++    bool heap_buf;
+     void *buf;
+     size_t s;
+ 
+@@ -660,7 +662,8 @@
+         return;
+     }
+ 
+-    buf = g_malloc(cs.size);
++    heap_buf = cs.size > sizeof(stack_buf);
++    buf = heap_buf ? g_malloc(cs.size) : stack_buf;
+     s = iov_to_buf(cmd->elem.out_sg, cmd->elem.out_num,
+                    sizeof(cs), buf, cs.size);
+     if (s != cs.size) {
+@@ -678,7 +681,9 @@
+     virgl_renderer_submit_cmd(buf, cs.hdr.ctx_id, cs.size / 4);
+ 
+ out:
+-    g_free(buf);
++    if (heap_buf) {
++        g_free(buf);
++    }
+ }
+ 
+ static void virgl_cmd_transfer_to_host_2d(VirtIOGPU *g,
+@@ -1122,7 +1127,20 @@
+     mvo_gpu_timing_started(g, cmd);
+ #endif
+ 
+-    virgl_renderer_force_ctx_0();
++    switch (cmd->cmd_hdr.type) {
++    case VIRTIO_GPU_CMD_GET_CAPSET_INFO:
++    case VIRTIO_GPU_CMD_GET_CAPSET:
++    case VIRTIO_GPU_CMD_GET_DISPLAY_INFO:
++    case VIRTIO_GPU_CMD_GET_EDID:
++#if VIRGL_VERSION_MAJOR >= 1
++    case VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB:
++    case VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB:
++#endif
++        break;
++    default:
++        virgl_renderer_force_ctx_0();
++        break;
++    }
+     switch (cmd->cmd_hdr.type) {
+     case VIRTIO_GPU_CMD_CTX_CREATE:
+         virgl_cmd_context_create(g, cmd);
+@@ -1469,28 +1487,71 @@
+     timer_mod(gl->print_stats, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1000);
+ }
+ 
+-static void virtio_gpu_fence_poll(void *opaque)
++static bool virtio_gpu_has_global_fence(VirtIOGPU *g)
+ {
+-    VirtIOGPU *g = opaque;
++    struct virtio_gpu_ctrl_command *cmd;
++
++    QTAILQ_FOREACH(cmd, &g->fenceq, next) {
++#if VIRGL_VERSION_MAJOR >= 1
++        if (!(cmd->cmd_hdr.flags & VIRTIO_GPU_FLAG_INFO_RING_IDX)) {
++            return true;
++        }
++#else
++        return true;
++#endif
++    }
++    return false;
++}
++
++static void virtio_gpu_fence_poll_common(VirtIOGPU *g, bool from_timer)
++{
+     VirtIOGPUGL *gl = VIRTIO_GPU_GL(g);
+ 
+     if (!virtio_gpu_virgl_update_render_state(g)) {
+         return;
+     }
+ 
+-    virgl_renderer_poll();
+-    virtio_gpu_process_cmdq(g);
++    bool cmdq_pending = !QTAILQ_EMPTY(&g->cmdq);
++    bool fenceq_pending = !QTAILQ_EMPTY(&g->fenceq);
++    bool has_async_bh = false;
++#if VIRGL_CHECK_VERSION(1, 1, 2)
++    has_async_bh = gl->async_fence_bh != NULL;
++#endif
++    bool need_sync_poll = from_timer || !has_async_bh || cmdq_pending ||
++                          (fenceq_pending && virtio_gpu_has_global_fence(g));
++
++    if (need_sync_poll) {
++        virgl_renderer_poll();
++        virtio_gpu_process_cmdq(g);
++        cmdq_pending = !QTAILQ_EMPTY(&g->cmdq);
++        fenceq_pending = !QTAILQ_EMPTY(&g->fenceq);
++    }
+ #ifdef __APPLE__
+-    mvo_gpu_timing_pending(g);
++    if (fenceq_pending) {
++        mvo_gpu_timing_pending(g);
++    }
+ #endif
+-    if (!QTAILQ_EMPTY(&g->cmdq) || !QTAILQ_EMPTY(&g->fenceq)) {
+-        timer_mod(gl->fence_poll, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 10);
++    if (cmdq_pending || fenceq_pending) {
++        bool fast_poll = !has_async_bh || cmdq_pending ||
++                         virtio_gpu_has_global_fence(g);
++        if (fast_poll) {
++            timer_mod(gl->fence_poll,
++                      qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 2);
++        } else if (from_timer || !timer_pending(gl->fence_poll)) {
++            timer_mod(gl->fence_poll,
++                      qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 50);
++        }
+     }
+ }
+ 
++static void virtio_gpu_fence_poll(void *opaque)
++{
++    virtio_gpu_fence_poll_common(opaque, true);
++}
++
+ void virtio_gpu_virgl_fence_poll(VirtIOGPU *g)
+ {
+-    virtio_gpu_fence_poll(g);
++    virtio_gpu_fence_poll_common(g, false);
+ }
+ 
+ void virtio_gpu_virgl_reset_scanout(VirtIOGPU *g)

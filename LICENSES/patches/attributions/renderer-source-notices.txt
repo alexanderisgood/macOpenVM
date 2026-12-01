@@ -152,3 +152,124 @@ License basis: Upstream project license
  * Backend objects below count owned references; they are not Metal stand-ins
  * for pixels, mappings, GPU completion, device behavior or performance.
  */
+
+renderer:meson.build
+# Copyright (C) 2019 Collabora Ltd
+# The above copyright notice and this permission notice shall be included
+# THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+
+renderer:server/render_context.c
+ * Copyright 2021 Google LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:server/render_socket.c
+ * Copyright 2021 Google LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/meson.build
+# Copyright (C) 2019 Collabora Ltd
+# The above copyright notice and this permission notice shall be included
+# THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+
+renderer:src/neptune/npt_context.c
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_context.h
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_cs.c
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_cs.h
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_dispatch.c
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_event.c
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_event.h
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_feedback.c
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_feedback.h
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_library.c
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_library.h
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_overrides.h
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_overrides_d3d12_abi.c
++/* SPDX-License-Identifier: MIT */
+
+renderer:src/neptune/npt_overrides_d3d12_device.c
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_overrides_d3d12_fence.c
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_resource.c
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_ring.c
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_ring.h
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/neptune/npt_shared.c
+ * Copyright 2026 Turing Software LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/proxy/proxy_context.c
+ * Copyright 2021 Google LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/proxy/proxy_socket.c
+ * Copyright 2021 Google LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/venus/vkr_context.c
+ * Copyright 2020 Google LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/venus/vkr_context.h
+ * Copyright 2020 Google LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/venus/vkr_library.c
+ * Copyright 2021 Google LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/venus/vkr_ring.c
+ * Copyright 2021 Google LLC
+ * SPDX-License-Identifier: MIT
+
+renderer:src/venus/vkr_ring.h
+ * Copyright 2021 Google LLC
+ * SPDX-License-Identifier: MIT

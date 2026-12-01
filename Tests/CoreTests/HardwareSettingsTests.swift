@@ -100,6 +100,55 @@ func hardwareSettingsPreserveAssetsAndExactBackupAndNoOp(windows: Bool) async th
   #expect(try hardwareAssets(f.directory) == after)
 }
 
+@Test func nestedVirtualizationIsAnOfflineWindowsOptIn() async throws {
+  let f = try await hardwareFixture(windows: true)
+  defer { try? FileManager.default.removeItem(at: f.directory) }
+  let host = HostResources(
+    cpuCount: 8, memoryBytes: 16 * hardwareGiB,
+    supportsNestedVirtualization: true)
+  func edit(_ enabled: Bool?, on machine: HostResources) async throws -> HardwareSettingsResult {
+    try await HardwareSettings().update(
+      in: f.directory, cpuCount: 2, memoryBytes: 4 * hardwareGiB,
+      nestedVirtualization: enabled, host: machine)
+  }
+  #expect(f.configuration.nestedVirtualization == nil)
+  #expect(try await !edit(false, on: host).changed)
+  await #expect(throws: VMError.self) { try await edit(true, on: hardwareHost) }
+  let writer = try VMLock(directory: f.directory, expectedVMID: f.configuration.id)
+  await #expect(throws: VMError.self) { try await edit(true, on: host) }
+  withExtendedLifetime(writer) {}
+  #expect(try Data(contentsOf: f.registration) == f.original)
+}
+
+@Test func nestedVirtualizationRoundTripsAndCanBeDisabledOnAnotherMac() async throws {
+  let f = try await hardwareFixture(windows: true)
+  defer { try? FileManager.default.removeItem(at: f.directory) }
+  let host = HostResources(
+    cpuCount: 8, memoryBytes: 16 * hardwareGiB,
+    supportsNestedVirtualization: true)
+  let enabled = try await HardwareSettings().update(
+    in: f.directory, cpuCount: 2,
+    memoryBytes: 4 * hardwareGiB, nestedVirtualization: true, host: host)
+  let registered = try StrictConfigurationDocument(Data(contentsOf: f.registration)).configuration
+  #expect(registered == enabled.configuration && registered.nestedVirtualization == true)
+  try ConfigurationValidator.validateSaved(registered)
+  #expect(throws: VMError.self) {
+    try ConfigurationValidator.validate(registered, host: hardwareHost)
+  }
+  let retained = try await HardwareSettings().update(
+    in: f.directory, cpuCount: 3,
+    memoryBytes: 4 * hardwareGiB, host: host)
+  #expect(retained.configuration.nestedVirtualization == true)
+  let disabled = try await HardwareSettings().update(
+    in: f.directory, cpuCount: 3,
+    memoryBytes: 4 * hardwareGiB, nestedVirtualization: false, host: hardwareHost)
+  #expect(disabled.changed && disabled.configuration.nestedVirtualization == false)
+  var linux = disabled.configuration
+  linux.guest = .linux
+  linux.nestedVirtualization = true
+  #expect(throws: VMError.self) { try ConfigurationValidator.validateSaved(linux) }
+}
+
 @Test(arguments: ["cpu", "memory", "windows-minimum", "stale", "duplicate", "unknown"])
 func hardwareSettingsRejectUnsafeOrStaleInputWithoutMutation(_ kind: String) async throws {
   let f = try await hardwareFixture(windows: kind == "windows-minimum")
@@ -165,11 +214,12 @@ private actor FaultHardwareStore: HardwareSettingsStore {
   }
   func commitHardwareConfiguration(
     in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64,
-    host: HostResources, backupID: UUID, lock: VMLock
+    nestedVirtualization: Bool?, host: HostResources, backupID: UUID, lock: VMLock
   ) async throws -> String? {
     try await files.commitHardwareConfiguration(
       in: directory, expected: expected, cpuCount: cpuCount, memoryBytes: memoryBytes,
-      host: host, backupID: backupID, lock: lock, fault: fault)
+      nestedVirtualization: nestedVirtualization, host: host, backupID: backupID, lock: lock,
+      fault: fault)
   }
 }
 
@@ -230,7 +280,7 @@ private actor RereadHardwareStore: HardwareSettingsStore {
   }
   func commitHardwareConfiguration(
     in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64,
-    host: HostResources, backupID: UUID, lock: VMLock
+    nestedVirtualization: Bool?, host: HostResources, backupID: UUID, lock: VMLock
   ) async throws -> String? {
     if cancel {
       withUnsafeCurrentTask { $0?.cancel() }
@@ -243,7 +293,7 @@ private actor RereadHardwareStore: HardwareSettingsStore {
     }
     return try await files.commitHardwareConfiguration(
       in: directory, expected: expected, cpuCount: cpuCount, memoryBytes: memoryBytes,
-      host: host, backupID: backupID, lock: lock)
+      nestedVirtualization: nestedVirtualization, host: host, backupID: backupID, lock: lock)
   }
 }
 

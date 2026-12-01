@@ -1,0 +1,69 @@
+--- a/src/d3d12/d3d12_command_allocator.cpp
++++ b/src/d3d12/d3d12_command_allocator.cpp
+@@ -52,23 +52,19 @@
+     return E_OUTOFMEMORY;
+   cpu_heap_offset_ = 0;
+ 
+-  if (!gpu_heap_)
+-    gpu_heap_ = malloc(kGPUHeapSize);
+-  if (!gpu_heap_)
+-    return E_OUTOFMEMORY;
+-  gpu_heap_offset_ = 0;
+-
+-  WMTBufferInfo buffer_info;
+-  buffer_info.memory.set(gpu_heap_);
+-  buffer_info.length = kGPUHeapSize;
+-  buffer_info.options = WMTResourceHazardTrackingModeUntracked;
+-  gpu_heap_buffer_ = device_->GetMTLDevice().newBuffer(buffer_info);
+-
+   if (!gpu_heap_buffer_) {
+-    ERR("CommandAllocator: failed to allocate gpu buffer");
+-    return E_FAIL;
++    // Metal owns the shared mapping. Submitted command buffers retain the
++    // storage they read even after the recording command list is released.
++    WMTBufferInfo buffer_info{};
++    buffer_info.length = kGPUHeapSize;
++    buffer_info.options = WMTResourceHazardTrackingModeUntracked;
++    auto buffer = device_->GetMTLDevice().newBuffer(buffer_info);
++    if (!buffer || !buffer_info.memory.ptr)
++      return E_OUTOFMEMORY;
++    gpu_heap_buffer_ = std::move(buffer);
++    gpu_heap_ = buffer_info.memory.ptr;
+   }
+-  gpu_heap_buffer_address_ = buffer_info.gpu_address;
++  gpu_heap_offset_ = 0;
+ 
+   encoder_current = nullptr;
+   encoder_last = nullptr;
+--- a/src/d3d12/d3d12_command_allocator.hpp
++++ b/src/d3d12/d3d12_command_allocator.hpp
+@@ -50,7 +50,6 @@
+   WMT::Reference<WMT::Buffer> gpu_heap_buffer_;
+   void *gpu_heap_ = nullptr;
+   size_t gpu_heap_offset_;
+-  uint64_t gpu_heap_buffer_address_;
+ 
+   EncoderData *encoder_last;
+   EncoderData *encoder_current;
+@@ -65,10 +64,6 @@
+ 
+   ~MTLD3D12CommandAllocatorImpl() {
+     free(cpu_heap_);
+-    cpu_heap_ = nullptr;
+-    gpu_heap_buffer_ = {};
+-    free(gpu_heap_);
+-    gpu_heap_ = nullptr;
+   }
+ 
+   HRESULT
+--- a/src/d3d12/d3d12_command_queue.cpp
++++ b/src/d3d12/d3d12_command_queue.cpp
+@@ -224,8 +224,6 @@
+       }
+     }
+     cmdbuf.commit();
+-    // temporary workaround
+-    cmdbuf.waitUntilCompleted();
+   };
+ 
+   void STDMETHODCALLTYPE SetMarker(UINT metadata, const void *data, UINT size) {};

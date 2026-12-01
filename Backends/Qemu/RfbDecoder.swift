@@ -42,6 +42,8 @@ package struct RfbDecoder {
   // prefix. Headers stream without a rectangle list or a second canvas.
   private var pixelBytes = 0
   private let pixelPayloadLimit: Int
+  // Read with the completion action, before feeding the next message.
+  var completedStandaloneResize: Bool { resized && !rawUpdateAnnounced }
   private var resized = false
   private var desktopSizeReplyExpected = false
   package private(set) var width = 0

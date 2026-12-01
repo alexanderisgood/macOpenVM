@@ -1,0 +1,156 @@
+--- a/src/neptune/npt_context.h
++++ b/src/neptune/npt_context.h
+@@ -136,6 +136,8 @@
+    } wait_ring;
+ 
+    mtx_t resource_mutex;
++   cnd_t resource_cond;
++   uint32_t resource_waiters;
+    struct hash_table *resource_table;
+ 
+    /* Active sync maps, keyed (resource_id, subresource); see
+@@ -322,6 +324,13 @@
+ void
+ npt_context_unpin_resource(struct npt_context *ctx, struct npt_resource *res);
+ 
++/* Wait up to timeout_ms for res_id to appear in resource_table (woken
++ * immediately on attach/create or fatal teardown). */
++struct npt_resource *
++npt_context_wait_resource(struct npt_context *ctx,
++                          uint32_t res_id,
++                          uint64_t timeout_ms);
++
+ static inline struct npt_resource *
+ npt_context_get_resource(struct npt_context *ctx, uint32_t res_id)
+ {
+--- a/src/neptune/npt_context.c
++++ b/src/neptune/npt_context.c
+@@ -92,6 +92,47 @@
+ npt_context_free_detached_resource(struct npt_resource *res)
+ {
+    npt_resource_free(res);
++}
++
++struct npt_resource *
++npt_context_wait_resource(struct npt_context *ctx,
++                          uint32_t res_id,
++                          uint64_t timeout_ms)
++{
++   mtx_lock(&ctx->resource_mutex);
++   const struct hash_entry *entry =
++      _mesa_hash_table_search(ctx->resource_table, &res_id);
++   if (likely(entry)) {
++      struct npt_resource *res = entry->data;
++      mtx_unlock(&ctx->resource_mutex);
++      return res;
++   }
++
++   struct timespec deadline;
++   clock_gettime(CLOCK_MONOTONIC, &deadline);
++   uint64_t ns = (uint64_t)deadline.tv_nsec + (timeout_ms % 1000ull) * 1000000ull;
++   deadline.tv_sec += (time_t)(timeout_ms / 1000ull + ns / 1000000000ull);
++   deadline.tv_nsec = (long)(ns % 1000000000ull);
++
++   ctx->resource_waiters++;
++   while (!entry && !ctx->cs_fatal_error) {
++      struct timespec now;
++      clock_gettime(CLOCK_MONOTONIC, &now);
++      int64_t rem_sec = (int64_t)deadline.tv_sec - (int64_t)now.tv_sec;
++      int64_t rem_ns = (int64_t)deadline.tv_nsec - (int64_t)now.tv_nsec;
++      if (rem_sec < 0 || (rem_sec == 0 && rem_ns <= 0))
++         break;
++      uint64_t wait_ns = (uint64_t)rem_sec * 1000000000ull + (uint64_t)rem_ns;
++      int rc = npt_cnd_wait_rel_ns(&ctx->resource_cond, &ctx->resource_mutex,
++                                   wait_ns);
++      entry = _mesa_hash_table_search(ctx->resource_table, &res_id);
++      if (rc != thrd_success)
++         break;
++   }
++   ctx->resource_waiters--;
++   struct npt_resource *res = entry ? entry->data : NULL;
++   mtx_unlock(&ctx->resource_mutex);
++   return res;
+ }
+ 
+ struct npt_resource *
+@@ -1058,6 +1099,9 @@
+ 
+    if (mtx_init(&ctx->resource_mutex, mtx_plain) != thrd_success)
+       goto err_resource_mutex;
++   if (cnd_init(&ctx->resource_cond) != thrd_success)
++      goto err_resource_cond;
++   ctx->resource_waiters = 0;
+ 
+    ctx->resource_table = _mesa_hash_table_create(NULL, hash_uint32, equal_uint32);
+    if (!ctx->resource_table)
+@@ -1149,6 +1193,8 @@
+ err_pending_blob_mutex:
+    _mesa_hash_table_destroy(ctx->resource_table, NULL);
+ err_resource_table:
++   cnd_destroy(&ctx->resource_cond);
++err_resource_cond:
+    mtx_destroy(&ctx->resource_mutex);
+ err_resource_mutex:
+    cnd_destroy(&ctx->wait_ring.cond);
+@@ -1227,6 +1273,7 @@
+    mtx_destroy(&ctx->heap_import_mutex);
+ 
+    _mesa_hash_table_destroy(ctx->resource_table, npt_context_free_resource);
++   cnd_destroy(&ctx->resource_cond);
+    mtx_destroy(&ctx->resource_mutex);
+ 
+    if (ctx->sync_maps.count)
+@@ -1320,6 +1367,11 @@
+    cnd_signal(&ctx->wait_ring.cond);
+    mtx_unlock(&ctx->wait_ring.mutex);
+ 
++   mtx_lock(&ctx->resource_mutex);
++   if (ctx->resource_waiters)
++      cnd_broadcast(&ctx->resource_cond);
++   mtx_unlock(&ctx->resource_mutex);
++
+    /* Wake any ring thread parked in WAIT_VIRTQUEUE_SEQNO or idle so
+     * it observes the fatal flag (both waits share ring->mutex/cond). */
+    npt_context_wake_rings(ctx, npt_ring_wake);
+@@ -1714,6 +1766,8 @@
+          return false;
+       }
+       _mesa_hash_table_insert(ctx->resource_table, &res->res_id, res);
++      if (unlikely(ctx->resource_waiters))
++         cnd_broadcast(&ctx->resource_cond);
+       mtx_unlock(&ctx->resource_mutex);
+ 
+       /* CACHED, not WC: the host maps these pages write-back, so a WC
+@@ -1839,6 +1893,8 @@
+     * shm, SHARED_OPEN_RES re-exports it to the D3D library. */
+    res->u.fd = fd;
+    _mesa_hash_table_insert(ctx->resource_table, &res->res_id, res);
++   if (unlikely(ctx->resource_waiters))
++      cnd_broadcast(&ctx->resource_cond);
+    mtx_unlock(&ctx->resource_mutex);
+ 
+    return true;
+--- a/src/neptune/npt_shared.c
++++ b/src/neptune/npt_shared.c
+@@ -275,16 +275,11 @@
+       return NPT_E_INVALIDARG;
+    }
+ 
+-   /* Wait for the attach-forwarded resource.  Same-context opens hit
+-    * immediately (the blob create recorded it). */
+-   struct npt_resource *res = NULL;
+-   for (int waited_ms = 0;; waited_ms += NPT_SHARED_ATTACH_POLL_MS) {
+-      res = npt_context_get_resource(ctx, cmd->res_id);
+-      if (res || waited_ms >= NPT_SHARED_ATTACH_WAIT_MS)
+-         break;
+-      thrd_sleep(&(struct timespec){
+-                    .tv_nsec = NPT_SHARED_ATTACH_POLL_MS * 1000000L }, NULL);
+-   }
++   /* Wait for the attach-forwarded resource (signaled immediately when
++    * import/create inserts into resource_table).  Same-context opens hit
++    * immediately without waiting. */
++   struct npt_resource *res =
++      npt_context_wait_resource(ctx, cmd->res_id, NPT_SHARED_ATTACH_WAIT_MS);
+    if (!res || res->fd_type != NPT_SHARED_FD_TYPE || res->u.fd < 0) {
+       npt_log("shared: open: res_id %u not attached (found=%d type=%d)",
+               cmd->res_id, res != NULL, res ? (int)res->fd_type : -1);

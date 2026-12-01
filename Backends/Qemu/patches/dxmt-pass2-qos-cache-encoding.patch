@@ -1,0 +1,558 @@
+--- a/src/dxmt/dxmt_command_queue.cpp
++++ b/src/dxmt/dxmt_command_queue.cpp
+@@ -206,7 +206,7 @@
+ #if ASYNC_ENCODING
+   env::setThreadName("dxmt-encode-thread");
+ #if defined(__APPLE__) && !defined(_WIN32)
+-  pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+ #else
+   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+ #endif
+@@ -229,7 +229,7 @@
+ CommandQueue::WaitForFinishThread() {
+   env::setThreadName("dxmt-finish-thread");
+ #if defined(__APPLE__) && !defined(_WIN32)
+-  pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+ #else
+   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+ #endif
+--- a/src/d3d11/d3d11_context_state.hpp
++++ b/src/d3d11/d3d11_context_state.hpp
+@@ -35,6 +35,7 @@
+   Com<D3D11ResourceCommon, false> Buffer;
+   UINT FirstConstant;
+   UINT NumConstants;
++  bool FullRange = false;
+ };
+ 
+ typedef BindingSet<CONSTANT_BUFFER_B, 14> ConstantBufferBindingSet;
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -3592,6 +3592,12 @@
+       if (pConstantBuffer) {
+         // A whole-buffer bind resets an earlier range even when the resource
+         // identity is unchanged (including legacy *SetConstantBuffers calls).
++        const bool wholeBuffer = !pFirstConstant && !pNumConstants;
++        bool replaced = false;
++        auto &entry = ShaderStage.ConstantBuffers.bind(slot, {pConstantBuffer}, replaced);
++        if (!replaced && wholeBuffer && entry.FullRange && entry.FirstConstant == 0) {
++          continue;
++        }
+         const UINT firstConstant = pFirstConstant ? pFirstConstant[slot - StartSlot] : 0;
+         UINT numConstants;
+         if (pNumConstants) {
+@@ -3601,8 +3607,6 @@
+           pConstantBuffer->GetDesc(&desc);
+           numConstants = desc.ByteWidth >> 4;
+         }
+-        bool replaced = false;
+-        auto &entry = ShaderStage.ConstantBuffers.bind(slot, {pConstantBuffer}, replaced);
+         if (!replaced) {
+           if (firstConstant != entry.FirstConstant) {
+             ShaderStage.ConstantBuffers.set_dirty(slot);
+@@ -3616,10 +3620,12 @@
+             ShaderStage.ConstantBuffers.set_dirty(slot);
+             entry.NumConstants = numConstants;
+           }
++          entry.FullRange = wholeBuffer;
+           continue;
+         }
+         entry.FirstConstant = firstConstant;
+         entry.NumConstants = numConstants;
++        entry.FullRange = wholeBuffer;
+         entry.Buffer = GetResourceCommon(pConstantBuffer);
+         EmitST([=, buffer = entry.Buffer->buffer(), offset = entry.FirstConstant << 4](ArgumentEncodingContext &enc
+              ) mutable { enc.bindConstantBuffer<Stage>(slot, offset, forward_rc(buffer)); });
+@@ -5123,8 +5129,8 @@
+     } else {
+       Desc.InputLayout = nullptr;
+     }
+-    auto so_layout = com_cast<IMTLD3D11StreamOutputLayout>(state_.ShaderStages[PipelineStage::Geometry].Shader.ptr());
+-    if (unlikely(so_layout)) {
++    if (unlikely(state_.ShaderStages[PipelineStage::Geometry].Shader.ptr() != nullptr)) {
++      auto so_layout = com_cast<IMTLD3D11StreamOutputLayout>(state_.ShaderStages[PipelineStage::Geometry].Shader.ptr());
+       Desc.SOLayout = so_layout.ptr();
+     } else {
+       Desc.SOLayout = nullptr;
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -217,16 +217,16 @@
+   std::shared_mutex mutex_shares;
+ 
+   std::unordered_map<MTL_GRAPHICS_PIPELINE_DESC, std::unique_ptr<MTLCompiledGraphicsPipeline>> pipelines_;
+-  dxmt::mutex mutex_;
++  std::shared_mutex mutex_;
+ 
+   std::unordered_map<MTL_GRAPHICS_PIPELINE_DESC, std::unique_ptr<MTLCompiledGeometryPipeline>> pipelines_gs_;
+-  dxmt::mutex mutex_gs_;
++  std::shared_mutex mutex_gs_;
+ 
+   std::unordered_map<MTL_GRAPHICS_PIPELINE_DESC, std::unique_ptr<MTLCompiledTessellationMeshPipeline>> pipelines_ts_;
+-  dxmt::mutex mutex_ts_;
++  std::shared_mutex mutex_ts_;
+ 
+   std::unordered_map<ManagedShader, std::unique_ptr<MTLCompiledComputePipeline>> pipelines_cs_;
+-  dxmt::mutex mutex_cs_;
++  std::shared_mutex mutex_cs_;
+ 
+   // Join compiler workers before destroying the cached tasks they reference.
+   task_scheduler<ThreadpoolWork *> scheduler_;
+@@ -393,8 +393,15 @@
+ 
+   void GetGraphicsPipeline(MTL_GRAPHICS_PIPELINE_DESC *pDesc,
+                            MTLCompiledGraphicsPipeline **ppPipeline) override {
+-    std::lock_guard<dxmt::mutex> lock(mutex_);
+-
++    {
++      std::shared_lock<std::shared_mutex> lock(mutex_);
++      auto iter = pipelines_.find(*pDesc);
++      if (likely(iter != pipelines_.end())) {
++        *ppPipeline = iter->second.get();
++        return;
++      }
++    }
++    std::unique_lock<std::shared_mutex> lock(mutex_);
+     auto [iter, inserted] = pipelines_.try_emplace(*pDesc);
+     if (inserted) {
+       iter->second = CreateGraphicsPipeline(device, pDesc);
+@@ -406,8 +413,15 @@
+   void GetGeometryPipeline(
+       MTL_GRAPHICS_PIPELINE_DESC *pDesc,
+       MTLCompiledGeometryPipeline **ppPipeline) override {
+-    std::lock_guard<dxmt::mutex> lock(mutex_gs_);
+-
++    {
++      std::shared_lock<std::shared_mutex> lock(mutex_gs_);
++      auto iter = pipelines_gs_.find(*pDesc);
++      if (likely(iter != pipelines_gs_.end())) {
++        *ppPipeline = iter->second.get();
++        return;
++      }
++    }
++    std::unique_lock<std::shared_mutex> lock(mutex_gs_);
+     auto [iter, inserted] = pipelines_gs_.try_emplace(*pDesc);
+     if (inserted) {
+       iter->second = CreateGeometryPipeline(device, pDesc);
+@@ -419,8 +433,15 @@
+   void GetTessellationPipeline(MTL_GRAPHICS_PIPELINE_DESC * pDesc,
+                                    MTLCompiledTessellationMeshPipeline *
+                                        *ppPipeline) override {
+-    std::lock_guard<dxmt::mutex> lock(mutex_ts_);
+-
++    {
++      std::shared_lock<std::shared_mutex> lock(mutex_ts_);
++      auto iter = pipelines_ts_.find(*pDesc);
++      if (likely(iter != pipelines_ts_.end())) {
++        *ppPipeline = iter->second.get();
++        return;
++      }
++    }
++    std::unique_lock<std::shared_mutex> lock(mutex_ts_);
+     auto [iter, inserted] = pipelines_ts_.try_emplace(*pDesc);
+     if (inserted) {
+       iter->second = CreateTessellationMeshPipeline(device, pDesc);
+@@ -431,8 +452,15 @@
+ 
+   void GetComputePipeline(MTL_COMPUTE_PIPELINE_DESC *pDesc,
+                                   MTLCompiledComputePipeline **ppPipeline) override {
+-   std::lock_guard<dxmt::mutex> lock(mutex_cs_);
+-
++    {
++      std::shared_lock<std::shared_mutex> lock(mutex_cs_);
++      auto iter = pipelines_cs_.find(pDesc->ComputeShader);
++      if (likely(iter != pipelines_cs_.end())) {
++        *ppPipeline = iter->second.get();
++        return;
++      }
++    }
++    std::unique_lock<std::shared_mutex> lock(mutex_cs_);
+     auto [iter, inserted] = pipelines_cs_.try_emplace(pDesc->ComputeShader);
+     if (inserted) {
+       iter->second = CreateComputePipeline(device, pDesc->ComputeShader);
+--- a/src/winemetal/unix/cache.c
++++ b/src/winemetal/unix/cache.c
+@@ -101,17 +101,35 @@
+ 
+ @end
+ 
++#if DXMT_NATIVE
++enum {
++  kCachePendingMaxCount = 512,
++  kCachePendingMaxBytes = 32 * 1024 * 1024,
++};
++
++struct CachePendingEntry {
++  NSData *key;
++  dispatch_data_t value;
++  size_t bytes;
++};
++#endif
++
+ @interface CacheWriter () {
+   sqlite3 *_db;
+   sqlite3_stmt *_stmt;
+ #if DXMT_NATIVE
+   dispatch_queue_t _writes;
+   os_unfair_lock _pendingLock;
++  struct CachePendingEntry _pending[kCachePendingMaxCount];
+   size_t _pendingBytes;
+   unsigned _pendingCount;
++  bool _drainScheduled;
+ #endif
+ }
+ - (void)write:(NSData *)key value:(dispatch_data_t)value;
++#if DXMT_NATIVE
++- (void)drainPending;
++#endif
+ @end
+ 
+ @implementation CacheWriter
+@@ -182,39 +200,85 @@
+ 
+ - (void)set:(NSData *)key value:(dispatch_data_t)value {
+ #if DXMT_NATIVE
+-  // Cache persistence is optional. Bound queued memory and keep SQLite work
+-  // off the compiler threads that the render pipeline waits for.
+-  const size_t limit = 16 * 1024 * 1024;
++  // Cache persistence is optional. Bound queued memory, coalesce bursts into a
++  // single SQLite transaction per drain, and keep SQLite work off the compiler
++  // threads that the render pipeline waits for.
+   const size_t bytes = dispatch_data_get_size(value);
++  if (bytes > kCachePendingMaxBytes)
++    return;
++
++  // The ABI wraps a key whose backing storage can live on the caller's stack.
++  NSData *ownedKey = [[NSData alloc] initWithBytes:key.bytes length:key.length];
++  if (!ownedKey)
++    return;
++
++  bool schedule = false;
+   os_unfair_lock_lock(&_pendingLock);
+-  if (_pendingCount >= 64 || bytes > limit - _pendingBytes) {
++  if (_pendingCount >= kCachePendingMaxCount || bytes > kCachePendingMaxBytes - _pendingBytes) {
+     os_unfair_lock_unlock(&_pendingLock);
++    [ownedKey release];
+     return;
+   }
++  dispatch_retain(value);
++  _pending[_pendingCount].key = ownedKey;
++  _pending[_pendingCount].value = value;
++  _pending[_pendingCount].bytes = bytes;
+   _pendingBytes += bytes;
+   ++_pendingCount;
++  if (!_drainScheduled) {
++    _drainScheduled = true;
++    schedule = true;
++  }
+   os_unfair_lock_unlock(&_pendingLock);
+ 
+-  // The ABI wraps a key whose backing storage can live on the caller's stack.
+-  NSData *ownedKey = [[NSData alloc] initWithBytes:key.bytes length:key.length];
+-  dispatch_retain(value);
+-  void *owner = self;
+-  dispatch_async(_writes, ^{
+-    // The writer drains this queue before freeing its SQLite state.
+-    CacheWriter *writer = (CacheWriter *)owner;
+-    [writer write:ownedKey value:value];
+-    dispatch_release(value);
+-    os_unfair_lock_lock(&writer->_pendingLock);
+-    writer->_pendingBytes -= bytes;
+-    --writer->_pendingCount;
+-    os_unfair_lock_unlock(&writer->_pendingLock);
+-  });
+-  [ownedKey release];
++  if (schedule) {
++    void *owner = self;
++    dispatch_async(_writes, ^{
++      // The writer drains this queue before freeing its SQLite state.
++      CacheWriter *writer = (CacheWriter *)owner;
++      [writer drainPending];
++    });
++  }
+ #else
+   [self write:key value:value];
+ #endif
+ }
+ 
++#if DXMT_NATIVE
++- (void)drainPending {
++  struct CachePendingEntry batch[kCachePendingMaxCount];
++  for (;;) {
++    unsigned count = 0;
++    os_unfair_lock_lock(&_pendingLock);
++    count = _pendingCount;
++    if (count == 0) {
++      _drainScheduled = false;
++      os_unfair_lock_unlock(&_pendingLock);
++      return;
++    }
++    memcpy(batch, _pending, count * sizeof(batch[0]));
++    _pendingCount = 0;
++    _pendingBytes = 0;
++    os_unfair_lock_unlock(&_pendingLock);
++
++    bool inTx = false;
++    if (count > 1) {
++      inTx = sqlite3_exec(_db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == SQLITE_OK;
++    }
++    for (unsigned i = 0; i < count; ++i) {
++      [self write:batch[i].key value:batch[i].value];
++      [batch[i].key release];
++      dispatch_release(batch[i].value);
++    }
++    if (inTx) {
++      if (sqlite3_exec(_db, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
++        sqlite3_exec(_db, "ROLLBACK;", NULL, NULL, NULL);
++      }
++    }
++  }
++}
++#endif
++
+ - (void)write:(NSData *)key value:(dispatch_data_t)value {
+   sqlite3_reset(_stmt);
+   sqlite3_clear_bindings(_stmt);
+@@ -237,7 +301,9 @@
+ - (void)dealloc {
+ #if DXMT_NATIVE
+   if (_writes) {
+-    dispatch_sync(_writes, ^{});
++    dispatch_sync(_writes, ^{
++      [self drainPending];
++    });
+     dispatch_release(_writes);
+   }
+ #endif
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -1,5 +1,6 @@
+ #include <stdatomic.h>
+ #include <dlfcn.h>
++#include <pthread.h>
+ #include <TargetConditionals.h>
+ /*
+  * Only macOS runs the Wine variant and drives a window.  The other Apple
+@@ -506,15 +507,61 @@
+   return STATUS_SUCCESS;
+ }
+ 
++static pthread_once_t rpd_key_once = PTHREAD_ONCE_INIT;
++static pthread_key_t rpd_key;
++static _Thread_local obj_handle_t tls_fresh_render_encoder = 0;
++
++struct cached_rpd {
++  MTLRenderPassDescriptor *descriptor;
++  bool had_tile;
++};
++
++static void
++rpd_key_destructor(void *ptr) {
++  struct cached_rpd *slot = (struct cached_rpd *)ptr;
++  if (slot) {
++    [slot->descriptor release];
++    free(slot);
++  }
++}
++
++static void
++rpd_key_init(void) {
++  pthread_key_create(&rpd_key, rpd_key_destructor);
++}
++
++static struct cached_rpd *
++get_cached_rpd(void) {
++  pthread_once(&rpd_key_once, rpd_key_init);
++  struct cached_rpd *slot = (struct cached_rpd *)pthread_getspecific(rpd_key);
++  if (__builtin_expect(!slot, 0)) {
++    slot = (struct cached_rpd *)calloc(1, sizeof(*slot));
++    if (slot) {
++      slot->descriptor = [[MTLRenderPassDescriptor alloc] init];
++      pthread_setspecific(rpd_key, slot);
++    }
++  }
++  return slot;
++}
++
+ static NTSTATUS
+ _MTLCommandBuffer_renderCommandEncoder(void *obj) {
+   struct unixcall_generic_obj_uint64_obj_ret *params = obj;
+   struct WMTRenderPassInfo *info = (struct WMTRenderPassInfo *)params->arg;
+-  MTLRenderPassDescriptor *descriptor = [[MTLRenderPassDescriptor alloc] init];
++  struct cached_rpd *slot = get_cached_rpd();
++  bool owned_temp = false;
++  MTLRenderPassDescriptor *descriptor = slot ? slot->descriptor : nil;
++  if (__builtin_expect(!descriptor, 0)) {
++    descriptor = [[MTLRenderPassDescriptor alloc] init];
++    owned_temp = true;
++  }
+   MTLRenderPassColorAttachmentDescriptorArray *colors = descriptor.colorAttachments;
++  uint8_t used_colors = 0;
++  uint8_t used_resolves = 0;
+   for (unsigned i = 0; i < 8; i++) {
+     if (!info->colors[i].texture)
+       continue;
++    used_colors |= (uint8_t)(1u << i);
+     MTLRenderPassColorAttachmentDescriptor *color = colors[i];
+     color.texture = (id<MTLTexture>)info->colors[i].texture;
+     color.level = info->colors[i].level;
+@@ -529,6 +576,7 @@
+       );
+     }
+     if (info->colors[i].resolve_texture) {
++      used_resolves |= (uint8_t)(1u << i);
+       color.resolveTexture = (id<MTLTexture>)info->colors[i].resolve_texture;
+       color.resolveLevel = info->colors[i].resolve_level;
+       color.resolveSlice = info->colors[i].resolve_slice;
+@@ -571,17 +619,43 @@
+   if (info->tile_height && info->tile_width) {
+     descriptor.tileWidth = info->tile_width;
+     descriptor.tileHeight = info->tile_height;
++    if (slot)
++      slot->had_tile = true;
++  } else if (slot && slot->had_tile) {
++    descriptor.tileWidth = 0;
++    descriptor.tileHeight = 0;
++    slot->had_tile = false;
+   }
+ 
+   params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle renderCommandEncoderWithDescriptor:descriptor];
++  tls_fresh_render_encoder = params->ret;
+ 
+-  [descriptor release];
++  if (__builtin_expect(owned_temp, 0)) {
++    [descriptor release];
++  } else {
++    while (used_colors) {
++      unsigned i = (unsigned)__builtin_ctz(used_colors);
++      used_colors &= (uint8_t)(used_colors - 1);
++      MTLRenderPassColorAttachmentDescriptor *color = colors[i];
++      color.texture = nil;
++      if (used_resolves & (1u << i))
++        color.resolveTexture = nil;
++    }
++    if (info->depth.texture)
++      descriptor.depthAttachment.texture = nil;
++    if (info->stencil.texture)
++      descriptor.stencilAttachment.texture = nil;
++    if (info->visibility_buffer)
++      descriptor.visibilityResultBuffer = nil;
++  }
+   return STATUS_SUCCESS;
+ }
+ 
+ static NTSTATUS
+ _MTLCommandEncoder_endEncoding(void *obj) {
+   struct unixcall_generic_obj_noret *params = obj;
++  if (params->handle == tls_fresh_render_encoder)
++    tls_fresh_render_encoder = 0;
+   [(id<MTLCommandEncoder>)params->handle endEncoding];
+   return STATUS_SUCCESS;
+ }
+@@ -1002,6 +1076,26 @@
+   struct unixcall_generic_obj_cmd_noret *params = obj;
+   const struct wmtcmd_base *next = params->cmd_head.ptr;
+   id<MTLRenderCommandEncoder> encoder = (id<MTLRenderCommandEncoder>)params->encoder;
++  bool is_fresh = (params->encoder == tls_fresh_render_encoder);
++  tls_fresh_render_encoder = 0;
++
++  /* Track current encoder state to skip redundant Metal driver ObjC calls.
++   * Fresh MTLRenderCommandEncoders start at well-defined Metal defaults. */
++  bool has_rs = is_fresh;
++  MTLTriangleFillMode cur_fill = MTLTriangleFillModeFill;
++  MTLCullMode cur_cull = MTLCullModeNone;
++  MTLDepthClipMode cur_clip = MTLDepthClipModeClip;
++  float cur_bias = 0.0f, cur_slope = 0.0f, cur_clamp = 0.0f;
++  MTLWinding cur_winding = MTLWindingClockwise;
++
++  bool has_dsso = false;
++  obj_handle_t cur_dsso = 0;
++  bool has_stencil_ref = is_fresh;
++  uint32_t cur_stencil_ref = 0;
++
++  bool has_blend = is_fresh;
++  float cur_blend_r = 0.0f, cur_blend_g = 0.0f, cur_blend_b = 0.0f, cur_blend_a = 0.0f;
++
+   while (next) {
+     switch ((enum WMTRenderCommandType)next->type) {
+     default:
+@@ -1133,11 +1227,34 @@
+     }
+     case WMTRenderCommandSetRasterizerState: {
+       struct wmtcmd_render_setrasterizerstate *body = (struct wmtcmd_render_setrasterizerstate *)next;
+-      [encoder setTriangleFillMode:(MTLTriangleFillMode)body->fill_mode];
+-      [encoder setCullMode:(MTLCullMode)body->cull_mode];
+-      [encoder setDepthClipMode:(MTLDepthClipMode)body->depth_clip_mode];
+-      [encoder setDepthBias:body->depth_bias slopeScale:body->scole_scale clamp:body->depth_bias_clamp];
+-      [encoder setFrontFacingWinding:(MTLWinding)body->winding];
++      MTLTriangleFillMode fill = (MTLTriangleFillMode)body->fill_mode;
++      MTLCullMode cull = (MTLCullMode)body->cull_mode;
++      MTLDepthClipMode clip = (MTLDepthClipMode)body->depth_clip_mode;
++      MTLWinding winding = (MTLWinding)body->winding;
++      if (!has_rs || fill != cur_fill) {
++        [encoder setTriangleFillMode:fill];
++        cur_fill = fill;
++      }
++      if (!has_rs || cull != cur_cull) {
++        [encoder setCullMode:cull];
++        cur_cull = cull;
++      }
++      if (!has_rs || clip != cur_clip) {
++        [encoder setDepthClipMode:clip];
++        cur_clip = clip;
++      }
++      if (!has_rs || body->depth_bias != cur_bias || body->scole_scale != cur_slope ||
++          body->depth_bias_clamp != cur_clamp) {
++        [encoder setDepthBias:body->depth_bias slopeScale:body->scole_scale clamp:body->depth_bias_clamp];
++        cur_bias = body->depth_bias;
++        cur_slope = body->scole_scale;
++        cur_clamp = body->depth_bias_clamp;
++      }
++      if (!has_rs || winding != cur_winding) {
++        [encoder setFrontFacingWinding:winding];
++        cur_winding = winding;
++      }
++      has_rs = true;
+       break;
+     }
+     case WMTRenderCommandSetViewports: {
+@@ -1159,14 +1276,34 @@
+     }
+     case WMTRenderCommandSetDSSO: {
+       struct wmtcmd_render_setdsso *body = (struct wmtcmd_render_setdsso *)next;
+-      [encoder setDepthStencilState:(id<MTLDepthStencilState>)body->dsso];
+-      [encoder setStencilReferenceValue:body->stencil_ref];
++      if (!has_dsso || body->dsso != cur_dsso) {
++        [encoder setDepthStencilState:(id<MTLDepthStencilState>)body->dsso];
++        cur_dsso = body->dsso;
++        has_dsso = true;
++      }
++      if (!has_stencil_ref || body->stencil_ref != cur_stencil_ref) {
++        [encoder setStencilReferenceValue:body->stencil_ref];
++        cur_stencil_ref = body->stencil_ref;
++        has_stencil_ref = true;
++      }
+       break;
+     }
+     case WMTRenderCommandSetBlendFactorAndStencilRef: {
+       struct wmtcmd_render_setblendcolor *body = (struct wmtcmd_render_setblendcolor *)next;
+-      [encoder setBlendColorRed:body->red green:body->green blue:body->blue alpha:body->alpha];
+-      [encoder setStencilReferenceValue:body->stencil_ref];
++      if (!has_blend || body->red != cur_blend_r || body->green != cur_blend_g ||
++          body->blue != cur_blend_b || body->alpha != cur_blend_a) {
++        [encoder setBlendColorRed:body->red green:body->green blue:body->blue alpha:body->alpha];
++        cur_blend_r = body->red;
++        cur_blend_g = body->green;
++        cur_blend_b = body->blue;
++        cur_blend_a = body->alpha;
++        has_blend = true;
++      }
++      if (!has_stencil_ref || body->stencil_ref != cur_stencil_ref) {
++        [encoder setStencilReferenceValue:body->stencil_ref];
++        cur_stencil_ref = body->stencil_ref;
++        has_stencil_ref = true;
++      }
+       break;
+     }
+     case WMTRenderCommandSetVisibilityMode: {

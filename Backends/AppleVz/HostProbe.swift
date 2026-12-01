@@ -21,6 +21,7 @@ public struct HostReport: Codable, Sendable {
   public let osBuild: String?
   public let memoryBytes: UInt64
   public let cpuCount: Int
+  public let hvfNestedVirtualizationSupported: Bool?
   public let virtualizationSupported: Bool
   public let virtualizationEntitled: Bool
   public let minimumCPU: Int
@@ -48,7 +49,9 @@ public enum HostProbe {
       model: sysctlString("hw.model"),
       osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
       osBuild: sysctlString("kern.osversion"), memoryBytes: resources.memoryBytes,
-      cpuCount: resources.cpuCount, virtualizationSupported: VZVirtualMachine.isSupported,
+      cpuCount: resources.cpuCount,
+      hvfNestedVirtualizationSupported: resources.supportsNestedVirtualization,
+      virtualizationSupported: VZVirtualMachine.isSupported,
       virtualizationEntitled: entitled,
       minimumCPU: VZVirtualMachineConfiguration.minimumAllowedCPUCount,
       maximumCPU: VZVirtualMachineConfiguration.maximumAllowedCPUCount,

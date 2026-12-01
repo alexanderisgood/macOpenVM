@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "status": "experimental-host-prerequisite",
-  "windowsHardwareRenderingVerified": false,
+  "status": "experimental-guest-verified",
+  "windowsHardwareRenderingVerified": true,
   "releaseCleared": false,
   "backend": "Windows Direct3D 11 / Neptune / native DXMT / Metal",
   "sources": [
@@ -51,6 +51,172 @@
       "kernelLicenseURL": "https://github.com/osy/kvm-guest-drivers-windows/blob/769e75cd645fc48f4aaae716ca8a74795fe5e241/viogpu/LICENSE"
     }
   ],
+  "neptuneV06Candidate": {
+    "status": "installed and measured in the offline Windows fixture",
+    "releaseCleared": false,
+    "bundled": false,
+    "releaseURL": "https://github.com/utmapp/viogpu-wddm/releases/tag/v0.6",
+    "published": "2026-11-17T17:08:46Z",
+    "archiveBytes": 2784710,
+    "archiveSHA256": "723131a1d0a8b7f01037b7efe3b6ac7b90f034734460885fba0edd7d8c75425f",
+    "driverVersion": "11/17/2026,100.6.101.58000",
+    "stampedSources": {
+      "viogpu-wddm": {
+        "revision": "d25bb08c4a9cfb034f4db9ea9e2982a8be02e86b",
+        "sourceURL": "https://github.com/utmapp/viogpu-wddm/tree/d25bb08c4a9cfb034f4db9ea9e2982a8be02e86b",
+        "licenseSHA256": "b61cfec2b96d85a306788cf78a568e65c54045cfc9bb98019d6b584b1e34e352"
+      },
+      "mesa": {
+        "revision": "68b837cda82b83e4778f60dc40b471b0545ea9c3",
+        "sourceURL": "https://github.com/utmapp/mesa/tree/68b837cda82b83e4778f60dc40b471b0545ea9c3",
+        "licenseDocumentationSHA256": "0d1a0472ecc81830e75c20d59b0ea02841e3db21255e0ebad97ab682c54d6615"
+      }
+    },
+    "catalogVerification": {
+      "sha256": "f939b90f49d7cd25b9170aff31289829c9bb61df11565a89058a7bbb644ecbc9",
+      "publisher": "Microsoft Windows Hardware Compatibility Publisher",
+      "binaryMembersVerified": 10,
+      "timestampAndRevocationVerified": true,
+      "infFilesMatchArchive": true
+    },
+    "neptuneWireVersion": {
+      "host": 2,
+      "guestArm64": 2,
+      "guestArm64EC": 2
+    },
+    "guestToolsMedia": {
+      "buildOption": "--neptune-v06-candidate",
+      "bytes": 8955904,
+      "sha256": "9d0cd4b331dc84da030250347ae3e6764b39eb379fc1ff031a9fbc05ee4a42ec",
+      "installerSHA256": "9236d687f3842070c7f79e5201dcedcb764de7d6bde418b5f2bd86af598e8c88",
+      "archiveFilesVerified": 13,
+      "reproducibleBuilds": 3,
+      "bundledProfilesMatchOriginalPins": true
+    },
+    "windowsFixture": {
+      "installer": "offline signature-checked DISM package staging",
+      "selectedByWindowsPnP": "11/17/2026,100.6.101.58000",
+      "testedProcessArchitecture": "arm64",
+      "appliedPixels": [3456, 2234],
+      "guestRefreshHz": 120,
+      "hostPublicationRate": 120.0711,
+      "hostPublicationGapP95Ms": 9.911,
+      "result": "Benchmarks/results/windows-d3d11-virtio-v06-2026-11-24.json"
+    },
+    "upgradeFixture": {
+      "status": "signed replacement verified; post-restart presentation failed",
+      "initialInstalledDriver": "Red Hat, Inc. 10/15/2026,100.6.101.58000",
+      "finalInstalledDriver": "Turing Software, LLC 11/17/2026,100.6.101.58000",
+      "activeDriverStoreBinarySHA256": "24824d4df669987313f06c382e39db2866f408c213b6cbca916a2e01f342d31b",
+      "graphicsRecoveryAndPowerSettingsPreserved": true,
+      "result": "Benchmarks/results/windows-d3d11-guest-tools-upgrade-2026-11-24.json"
+    },
+    "secureBootUpgradeRetest": {
+      "status": "signed restart verified; x86 presented at 1024 × 768; full-resolution mode rejected by Direct3D 11 probes",
+      "secureBootBeforeAndAfter": true,
+      "x86FallbackFramesPerSecond": 119.9772,
+      "result": "Benchmarks/results/windows-d3d11-guest-tools-upgrade-retest-2026-11-25.json"
+    },
+    "secureBootColorFixture": {
+      "status": "borderless swap-chain and host color cadence verified; exclusive fullscreen declined",
+      "guestSecureBootEnabled": true,
+      "appliedPixels": [3456, 2234],
+      "guestRefreshHz": 120,
+      "standard8DistinctFrames": 956,
+      "borderless10DistinctFrames": 959,
+      "metalScanoutPixelFormat": "BGRA8Unorm",
+      "result": "Benchmarks/results/windows-d3d11-rgb10-2026-11-24.json"
+    },
+    "secureBootInputPresentation": {
+      "appliedPixels": [3456, 2234],
+      "guestRefreshHz": 120,
+      "matchedSyntheticKeypresses": 32,
+      "medianMs": 48.474,
+      "p95Ms": 55.224,
+      "result": "Benchmarks/results/windows-d3d11-input-presentation-2026-11-24.json"
+    },
+    "venusHostResult": "Benchmarks/results/venus-metal-host-2026-11-24.json",
+    "venusWindowsResult": "Benchmarks/results/windows-venus-vulkan-2026-11-24.json",
+    "venusWindowsPresentation": {
+      "status": "KosmicKrisp render workers crashed during image-to-buffer copy",
+      "processArchitectures": ["arm64", "x64"],
+      "observedProbeFrames": 0,
+      "result": "Benchmarks/results/windows-venus-presentation-2026-11-24.json"
+    },
+    "venusMemoryTypeCandidate": {
+      "status": "native GPU readback, isolated Venus memory properties, and Windows desktop swap chains verified",
+      "bundled": false,
+      "sourceVersion": "Mesa 26.3.1",
+      "result": "Benchmarks/results/kosmickrisp-venus-memory-types-2026-11-24.json",
+      "windowsPresentation": {
+        "appliedPixels": [1024, 768],
+        "successfulGuestPresents": {"arm64": 487, "x64": 488},
+        "matchingHostFrames": {"x64": 183},
+        "requestedFullModeAccepted": false,
+        "result": "Benchmarks/results/windows-venus-presentation-kosmickrisp-patched-2026-11-24.json"
+      },
+      "attachedPrimaryDisplayRetest": {
+        "appliedPixels": [3456, 2234],
+        "guestRefreshHz": 120,
+        "successfulGuestPresents": {"arm64": 485, "x64": 485},
+        "matchingHostFrames": {"arm64": 483, "x64": 485},
+        "hostPublicationRate": {"arm64": 60.5015, "x64": 60.8964},
+        "result": "Benchmarks/results/windows-venus-presentation-mode-retest-2026-11-24.json"
+      }
+    },
+    "venusMoltenVKPresentation": {
+      "status": "Windows rejected swap chain support at Vulkan device creation",
+      "hostSyncFileSemaphoreImport": false,
+      "processArchitectures": ["arm64", "x64"],
+      "result": "Benchmarks/results/windows-venus-presentation-moltenvk-2026-11-24.json"
+    },
+    "venusPackagedHostPreview": {
+      "status": "reached Windows Setup and passed isolated native GPU checks and installed Windows presentation probes",
+      "releaseCleared": false,
+      "packagingOption": "--experimental-vulkan",
+      "runtimeManifestSHA256": "557fe464c2283420292f6df441b5ca73a1e970fa415e556357d844979d20214b",
+      "vulkanLoader": {
+        "version": "1.4.363.0",
+        "sdkArchiveSHA256": "163431e0203c8215286a17cf393643ce6b951f77d1b4f74ab30821a1f0beb09b",
+        "bundledArm64SHA256": "b97f26bca06e2666062744852917f904fa9348cf6d74938f963f3323bc521d5c"
+      },
+      "kosmickrisp": {
+        "sourceURL": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+        "sourceArchiveSHA256": "4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961",
+        "patch": "Backends/Qemu/patches/kosmickrisp-venus-memory-types.patch",
+        "bundledArm64SHA256": "9b928577a7a30548d82f5c66f9997824c577d97b4945f73aaf9d1286a73e6791"
+      },
+      "spirvTools": {
+        "version": "1.4.363.0",
+        "bottleSHA256": "f1b075c2a107e314872144082b0ae49c18c15d7002e818fb60fe62f2d1c72e5a",
+        "bundledArm64SHA256": "bae3d1b235792d8fb9cb2547af64b9491a10ea612b999089febb020867c331dd"
+      },
+      "result": "Benchmarks/results/windows-venus-bundled-runtime-2026-11-25.json",
+      "installedPresentationResult": "Benchmarks/results/windows-venus-installed-timer-comparison-2026-11-25.json"
+    },
+    "venusWindowsFenceTimer": {
+      "status": "installed Windows speedup measured with the signed guest driver and a process timer request",
+      "patch": "Backends/Qemu/patches/mesa-windows-venus-fence-timer.patch",
+      "result": "Benchmarks/results/windows-venus-winpe-timer-2026-11-25.json",
+      "installedResult": "Benchmarks/results/windows-venus-installed-timer-comparison-2026-11-25.json"
+    },
+    "venusSignedUpgradeChecks": {
+      "swapchainImageCounts": [2, 4],
+      "appliedPixels": [3456, 2234],
+      "hostPublicationRateRange": [60.0162, 60.3136],
+      "acquireComparison": "Benchmarks/results/windows-venus-acquire-comparison-2026-11-25.json",
+      "computeResults": "Benchmarks/results/windows-venus-vulkan-compute-2026-11-25.json",
+      "nonblockingAcquirePatch": "Backends/Qemu/patches/mesa-venus-nonblocking-acquire.patch"
+    },
+    "pending": [
+      "Full-resolution Direct3D 11 presentation after a Guest Tools upgrade and restart",
+      "Repeated 60 Hz and 120 Hz measurements and Direct3D checks from x64 and x86 processes",
+      "RGB10A2 scanout in exclusive fullscreen",
+      "Longer Windows Vulkan presentation runs and application compatibility with the packaged host runtime",
+      "Installed driver testing of the experimental short-fence timer patch",
+      "Corresponding-source and notice review"
+    ]
+  },
   "acceptance": {
     "nativeD3D11Checks": {
       "passed": 145,
@@ -62,9 +228,25 @@
       "failed": 0,
       "actualExit": 0
     },
-    "guestDirect3DChecks": "pending",
-    "nativeResolutionFramePacing": "pending",
-    "inputAndLifecycleSoak": "pending",
+    "guestDirect3DChecks": {
+      "status": "passed in the offline Windows 11 ARM64 audit fixture",
+      "package": "bundled VirtIO graphics driver, version 100.6.101.58000",
+      "processArchitectures": ["arm64", "x64", "x86"],
+      "featureLevel": "11.1",
+      "checkedOperations": ["typed buffer and texture ClearView", "vertex and pixel shader output", "timestamp queries", "flip-model Present"],
+      "result": "Benchmarks/results/windows-d3d11-guest-2026-11-24.json"
+    },
+    "nativeResolutionFramePacing": {
+      "status": "guest rendering and host transport measured in one Direct3D 11 clear-and-Present run",
+      "appliedPixels": [3456, 2234],
+      "guestRefreshHz": 120,
+      "guestPresentRate": 119.875,
+      "hostPublicationRate": 111.0281,
+      "hostPublicationGapP95Ms": 10.297,
+      "result": "Benchmarks/results/windows-d3d11-native-resolution-2026-11-24.json",
+      "physicalPresentation": "pending"
+    },
+    "inputAndLifecycleSoak": "soak pending after the single synthetic input and presentation trial",
     "angleMetalProbe": {
       "actualExit": 0,
       "device": "Apple M5 Pro",

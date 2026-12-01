@@ -62,16 +62,19 @@ private final class SettingsClaimService:
   }
 
   func update(
-    in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64
+    in directory: URL, expected: VMConfiguration, cpuCount: Int, memoryBytes: UInt64,
+    nestedVirtualization: Bool?
   ) async throws -> VMConfiguration {
     var desired = expected
     desired.cpuCount = cpuCount
     desired.memoryBytes = memoryBytes
+    desired.nestedVirtualization = nestedVirtualization
     return try await held(
       Call(kind: .hardware, directory: directory, original: expected, desired: desired)
     ) {
       try await NativeDesktopHardwareSettings().update(
-        in: directory, expected: expected, cpuCount: cpuCount, memoryBytes: memoryBytes)
+        in: directory, expected: expected, cpuCount: cpuCount, memoryBytes: memoryBytes,
+        nestedVirtualization: nestedVirtualization)
     }
   }
 

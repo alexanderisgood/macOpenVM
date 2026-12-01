@@ -1,0 +1,44 @@
+; SPDX-License-Identifier: Apache-2.0
+; out[i] = ((in[i] ^ i) * 1664525u) + 1013904223u
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %invocation
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %invocation BuiltIn GlobalInvocationId
+               OpDecorate %array ArrayStride 4
+               OpMemberDecorate %buffer 0 Offset 0
+               OpDecorate %buffer Block
+               OpDecorate %input DescriptorSet 0
+               OpDecorate %input Binding 0
+               OpDecorate %input NonWritable
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 1
+               OpDecorate %output NonReadable
+       %void = OpTypeVoid
+       %uint = OpTypeInt 32 0
+      %uvec3 = OpTypeVector %uint 3
+       %zero = OpConstant %uint 0
+      %scale = OpConstant %uint 1664525
+       %bias = OpConstant %uint 1013904223
+      %array = OpTypeRuntimeArray %uint
+     %buffer = OpTypeStruct %array
+    %id_type = OpTypePointer Input %uvec3
+%buffer_type = OpTypePointer StorageBuffer %buffer
+  %word_type = OpTypePointer StorageBuffer %uint
+         %fn = OpTypeFunction %void
+ %invocation = OpVariable %id_type Input
+      %input = OpVariable %buffer_type StorageBuffer
+     %output = OpVariable %buffer_type StorageBuffer
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+        %ids = OpLoad %uvec3 %invocation
+      %index = OpCompositeExtract %uint %ids 0
+    %in_word = OpAccessChain %word_type %input %zero %index
+      %value = OpLoad %uint %in_word
+      %mixed = OpBitwiseXor %uint %value %index
+    %product = OpIMul %uint %mixed %scale
+     %result = OpIAdd %uint %product %bias
+   %out_word = OpAccessChain %word_type %output %zero %index
+               OpStore %out_word %result
+               OpReturn
+               OpFunctionEnd

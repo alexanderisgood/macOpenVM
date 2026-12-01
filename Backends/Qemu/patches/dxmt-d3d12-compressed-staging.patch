@@ -1,0 +1,64 @@
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -674,14 +674,17 @@
+     if (FAILED(MTLQueryDXGIFormat(device_->GetMTLDevice(), footprint.Format, format)) || !format.BytesPerTexel ||
+         ORIGINAL_FORMAT(format.PixelFormat) != ORIGINAL_FORMAT(texture->pixelFormat()) ||
+         getPlanarCount(texture->pixelFormat()) != 1 || texture->sampleCount() != 1 ||
+-        (format.Flag & (MTL_DXGI_FORMAT_BC | MTL_DXGI_FORMAT_STENCIL_PLANER)))
++        (format.Flag & (MTL_DXGI_FORMAT_EMULATED_BC | MTL_DXGI_FORMAT_STENCIL_PLANER)))
+       return E_NOTIMPL;
+-    const UINT pixelBytes = format.BytesPerTexel;
++    const UINT blockWidth = (format.Flag & MTL_DXGI_FORMAT_BC) ? 4 : 1;
++    const UINT blockBytes = format.BytesPerTexel;
++    auto blocks = [blockWidth](UINT extent) { return (extent + blockWidth - 1) / blockWidth; };
+     if (!footprint.Width || !footprint.Height || !footprint.Depth || footprint.Width > maximumWidth ||
+         footprint.Height > maximumWidth || footprint.Depth > (volume ? maximumWidth : 1) ||
+         placed.Offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT ||
+-        footprint.RowPitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT || footprint.RowPitch % pixelBytes ||
+-        footprint.RowPitch < footprint.Width * pixelBytes || footprint.RowPitch > maximumWidth * pixelBytes)
++        footprint.RowPitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT || footprint.RowPitch % blockBytes ||
++        footprint.RowPitch < blocks(footprint.Width) * blockBytes ||
++        footprint.RowPitch > blocks(maximumWidth) * blockBytes)
+       return E_INVALIDARG;
+ 
+     const UINT level = textureLocation.SubresourceIndex % levels;
+@@ -700,6 +703,16 @@
+       source = {box.left, box.top, box.front};
+       size = {box.right - box.left, box.bottom - box.top, box.back - box.front};
+     }
++    if (blockWidth > 1 && upload && destination.x <= textureExtent.width && destination.y <= textureExtent.height) {
++      // A linear footprint includes whole blocks at the edge of a mip. Metal
++      // takes the logical texture extent for the copy while consuming those blocks.
++      const UINT edgeWidth = textureExtent.width - destination.x;
++      const UINT edgeHeight = textureExtent.height - destination.y;
++      if (size.width == blocks(edgeWidth) * blockWidth)
++        size.width = edgeWidth;
++      if (size.height == blocks(edgeHeight) * blockWidth)
++        size.height = edgeHeight;
++    }
+     if (!size.width || !size.height || !size.depth)
+       return S_OK;
+     if (destination.x > destinationExtent.width || size.width > destinationExtent.width - destination.x ||
+@@ -713,11 +726,18 @@
+       return E_INVALIDARG;
+ 
+     const auto linearOrigin = upload ? source : destination;
++    const auto textureOrigin = upload ? destination : source;
++    if (linearOrigin.x % blockWidth || linearOrigin.y % blockWidth ||
++        textureOrigin.x % blockWidth || textureOrigin.y % blockWidth ||
++        (size.width % blockWidth && textureOrigin.x + size.width != textureExtent.width) ||
++        (size.height % blockWidth && textureOrigin.y + size.height != textureExtent.height))
++      return E_INVALIDARG;
+     const UINT64 rowBytes = footprint.RowPitch;
+-    const UINT64 sliceBytes = rowBytes * footprint.Height;
+-    const UINT64 relative = sliceBytes * linearOrigin.z + rowBytes * linearOrigin.y + UINT64(pixelBytes) * linearOrigin.x;
+-    const UINT64 end = relative + sliceBytes * (size.depth - 1) + rowBytes * (size.height - 1) +
+-                        UINT64(pixelBytes) * size.width;
++    const UINT64 sliceBytes = rowBytes * blocks(footprint.Height);
++    const UINT64 relative = sliceBytes * linearOrigin.z + rowBytes * (linearOrigin.y / blockWidth) +
++                            UINT64(blockBytes) * (linearOrigin.x / blockWidth);
++    const UINT64 end = relative + sliceBytes * (size.depth - 1) + rowBytes * (blocks(size.height) - 1) +
++                        UINT64(blockBytes) * blocks(size.width);
+     if (placed.Offset > buffer->length() || end > buffer->length() - placed.Offset)
+       return E_INVALIDARG;
+     if (!PreBlit())

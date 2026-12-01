@@ -1,0 +1,59 @@
+--- a/src/d3d12/d3d12_command_allocator.hpp
++++ b/src/d3d12/d3d12_command_allocator.hpp
+@@ -19,6 +19,8 @@
+ #pragma once
+ 
+ #include "d3d12_pageable.hpp"
++
++#include <deque>
+ #include "com/com_pointer.hpp"
+ #include <vector>
+ 
+@@ -55,7 +57,8 @@
+   EncoderData *encoder_current;
+   size_t encoder_count_;
+ 
+-  small_vector<EncoderData, 64> encoder_lists_;
++  // Closed command lists keep pointers to these records until allocator reset.
++  std::deque<EncoderData> encoder_lists_;
+   std::vector<WMT::Reference<WMT::ComputePipelineState>> recorded_compute_pipelines_;
+   std::vector<Com<MTLD3D12RootSignature, false>> recorded_compute_samplers_;
+ 
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -154,9 +154,17 @@
+   HRESULT
+   Initialize(ID3D12CommandAllocator *pAllocator, ID3D12PipelineState *pInitialPipelineState) {
+     auto allocator = static_cast<MTLD3D12CommandAllocatorImpl *>(pAllocator);
++    if (!allocator || allocator->device_ != device_ || (allocator_ && allocator_->type_ != allocator->type_))
++      return E_INVALIDARG;
+ 
++    // An unsuccessful start must leave the previous recording intact.
++    EncoderData *nextEntry = nullptr;
++    HRESULT status = allocator->StartRecord(&nextEntry);
++    if (FAILED(status))
++      return status;
+     if (allocator_ != allocator)
+       allocator_ = allocator;
++    entry = nextEntry;
+ 
+     pso_graphics_ = nullptr;
+     pso_compute_ = nullptr;
+@@ -197,7 +205,7 @@
+     dirty_state_.clrAll();
+ 
+     encoder_count = std::numeric_limits<size_t>::max();
+-    return allocator_->StartRecord(&entry);
++    return S_OK;
+   }
+ 
+   HRESULT
+@@ -238,6 +246,8 @@
+   Reset(ID3D12CommandAllocator *pAllocator, ID3D12PipelineState *pInitialState) {
+     if (encoder_count == std::numeric_limits<size_t>::max())
+       return E_FAIL;
++    if (FAILED(recording_status_))
++      return recording_status_;
+     return Initialize(pAllocator, pInitialState);
+   };
+ 

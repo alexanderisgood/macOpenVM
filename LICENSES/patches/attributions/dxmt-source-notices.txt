@@ -205,3 +205,102 @@ Retained source bytes SHA-256: 8f8796c7ed0bb8ea16667e0d9b80f25716c0a7853c3b318c4
 License basis: Upstream project license
 
 [No leading file-specific copyright/license notice. Project license basis is recorded in patch-license-map.json.]
+
+dxmt:src/d3d11/d3d11_buffer.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d11/d3d11_context_impl.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_buffer.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_command_allocator.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_command_allocator.hpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_command_encoder.hpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_command_list.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_command_queue.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_descriptor_heap.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_descriptor_heap.hpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_device.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_device.hpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_device_child.hpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_fence.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_heap.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_pipeline_compute.cpp
+ // SPDX-License-Identifier: LGPL-2.1-or-later
+
+dxmt:src/d3d12/d3d12_pipeline_graphics.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_root_signature.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/d3d12_texture.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/d3d12/dxmt_native_dxil_graphics.hpp
++// SPDX-License-Identifier: Apache-2.0
+
+dxmt:src/dxmt/dxmt_buffer.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/dxmt/dxmt_buffer.hpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/dxmt/dxmt_command.metal
+ * Copyright 2026 Feifan He for CodeWeavers
+ * Copyright 2026 Paweł Kołodziejski
+
+dxmt:src/dxmt/dxmt_command_queue.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+ * Copyright 2026 Marc-Aurel Zent for CodeWeavers
+
+dxmt:src/dxmt/dxmt_command_queue.hpp
+ * Copyright 2026 Feifan He for CodeWeavers
+ * Copyright 2026 Marc-Aurel Zent for CodeWeavers
+
+dxmt:src/dxmt/dxmt_context.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/dxmt/dxmt_context.hpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/dxmt/dxmt_resource_initializer.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/dxmt/dxmt_resource_initializer.hpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/dxmt/dxmt_texture.cpp
+ * Copyright 2026 Feifan He for CodeWeavers
+
+dxmt:src/dxmt/dxmt_texture.hpp
+ * Copyright 2026 Feifan He for CodeWeavers

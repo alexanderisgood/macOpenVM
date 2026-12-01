@@ -153,7 +153,7 @@ int main(int argc, char **argv)
     ready = receive_header(peer, MVO_SF_READY, 0);
     memcpy(request.epoch, ready.epoch, sizeof(request.epoch));
     send_header(peer, request, MVO_SF_REQUEST);
-    attach = receive_header(peer, MVO_SF_ATTACH, 2);
+    attach = receive_header(peer, MVO_SF_ATTACH, MVO_SF_LEASED_SLOTS);
     send_header(peer, attach, MVO_SF_ACK);
     one = receive_header(peer, MVO_SF_FRAME, 0);
     g_assert_cmpuint(one.slot, ==, 0);

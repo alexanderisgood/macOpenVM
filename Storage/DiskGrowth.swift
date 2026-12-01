@@ -665,7 +665,7 @@ enum DiskGrowthIO {
     let allowed: Set<String> = [
       "schemaVersion", "id", "name", "guest", "architecture", "backend", "cpuCount", "memoryBytes",
       "diskBytes", "diskFile", "boot", "installationMedia", "kernel", "initialRamdisk",
-      "kernelArguments", "network", "macAddress", "supportMedia",
+      "kernelArguments", "network", "macAddress", "supportMedia", "nestedVirtualization",
     ]
     guard Set(object.values.keys).isSubset(of: allowed),
       object.values["schemaVersion"] == .number("1")
@@ -722,26 +722,36 @@ enum DiskGrowthIO {
     return (original, target)
   }
 
-  /// Preserve registration bytes except the existing CPU and memory numeric tokens.
+  /// Edit only hardware fields, preserving unrelated registration bytes and escaped keys.
   static func replacingHardware(
-    _ original: Data, cpuCount: Int, memoryBytes: UInt64, host: HostResources
+    _ original: Data, cpuCount: Int, memoryBytes: UInt64, nestedVirtualization: Bool?,
+    host: HostResources
   ) throws -> Data {
     let before = try decodeConfiguration(original)
     var expected = before
+    expected.nestedVirtualization = nestedVirtualization
     expected.cpuCount = cpuCount
     expected.memoryBytes = memoryBytes
     try ConfigurationValidator.validate(expected, host: host)
     var parser = GrowthFlatParser(bytes: Array(original), maximumKeys: 32, configurationBOM: true)
     let object = try parser.parse()
     let values = ["cpuCount": String(cpuCount), "memoryBytes": String(memoryBytes)]
-    let changes = try values.map { key, value -> (Range<Int>, String) in
+    var changes = try values.map { key, value -> (Range<Int>, String) in
       guard case .number? = object.values[key], let span = object.ranges[key] else {
         throw diskGrowthError(.corruptMetadata)
       }
       return (span, value)
-    }.sorted { $0.0.lowerBound > $1.0.lowerBound }
+    }
+    if before.nestedVirtualization != nestedVirtualization, let nestedVirtualization {
+      let token = nestedVirtualization ? "true" : "false"
+      if let span = object.ranges["nestedVirtualization"] {
+        changes.append((span, token))
+      } else if let end = object.ranges.values.map(\.upperBound).max() {
+        changes.append((end..<end, ",\"nestedVirtualization\":\(token)"))
+      }
+    }
     var replacement = original
-    for (span, token) in changes {
+    for (span, token) in changes.sorted(by: { $0.0.lowerBound > $1.0.lowerBound }) {
       let range = (original.startIndex + span.lowerBound)..<(original.startIndex + span.upperBound)
       replacement.replaceSubrange(range, with: token.utf8)
     }
@@ -1058,6 +1068,7 @@ private struct GrowthFlatParser {
   enum Value: Equatable {
     case string(String)
     case number(String)
+    case boolean(Bool)
     case null
   }
   struct Object {
@@ -1087,7 +1098,13 @@ private struct GrowthFlatParser {
       let value: Value
       if index < bytes.count, bytes[index] == 34 {
         value = .string(try string())
-      } else if index + 4 <= bytes.count, Array(bytes[index..<index + 4]) == Array("null".utf8) {
+      } else if bytes[index...].starts(with: "true".utf8) {
+        index += 4
+        value = .boolean(true)
+      } else if bytes[index...].starts(with: "false".utf8) {
+        index += 5
+        value = .boolean(false)
+      } else if bytes[index...].starts(with: "null".utf8) {
         index += 4
         value = .null
       } else {

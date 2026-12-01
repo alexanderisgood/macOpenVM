@@ -1,0 +1,129 @@
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -652,6 +652,104 @@
+     command.dst_origin = destination;
+     return S_OK;
+   }
++
++  HRESULT CopyTextureStaging(
++      const D3D12_TEXTURE_COPY_LOCATION &textureLocation, const D3D12_TEXTURE_COPY_LOCATION &linearLocation,
++      bool upload, WMTOrigin destination, const D3D12_BOX *sourceBox
++  ) {
++    auto *texture = static_cast<MTLD3D12Resource *>(textureLocation.pResource)->texture.ptr();
++    auto *buffer = static_cast<MTLD3D12Resource *>(linearLocation.pResource)->buffer.ptr();
++    if (!texture || !buffer)
++      return E_INVALIDARG;
++    const UINT levels = texture->miplevelCount();
++    if (!levels || levels > 32 || textureLocation.SubresourceIndex / levels >= texture->arrayLength())
++      return E_INVALIDARG;
++
++    const auto &placed = linearLocation.PlacedFootprint;
++    const auto &footprint = placed.Footprint;
++    const auto textureDesc = textureLocation.pResource->GetDesc();
++    const bool volume = textureDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
++    const UINT maximumWidth = volume ? D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION : D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
++    MTL_DXGI_FORMAT_DESC format{};
++    if (FAILED(MTLQueryDXGIFormat(device_->GetMTLDevice(), footprint.Format, format)) || !format.BytesPerTexel ||
++        ORIGINAL_FORMAT(format.PixelFormat) != ORIGINAL_FORMAT(texture->pixelFormat()) ||
++        getPlanarCount(texture->pixelFormat()) != 1 || texture->sampleCount() != 1 ||
++        (format.Flag & (MTL_DXGI_FORMAT_BC | MTL_DXGI_FORMAT_STENCIL_PLANER)))
++      return E_NOTIMPL;
++    const UINT pixelBytes = format.BytesPerTexel;
++    if (!footprint.Width || !footprint.Height || !footprint.Depth || footprint.Width > maximumWidth ||
++        footprint.Height > maximumWidth || footprint.Depth > (volume ? maximumWidth : 1) ||
++        placed.Offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT ||
++        footprint.RowPitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT || footprint.RowPitch % pixelBytes ||
++        footprint.RowPitch < footprint.Width * pixelBytes || footprint.RowPitch > maximumWidth * pixelBytes)
++      return E_INVALIDARG;
++
++    const UINT level = textureLocation.SubresourceIndex % levels;
++    const UINT slice = textureLocation.SubresourceIndex / levels;
++    const WMTSize textureExtent = MipExtent(*texture, level);
++    const WMTSize linearExtent{footprint.Width, footprint.Height, footprint.Depth};
++    const auto sourceExtent = upload ? linearExtent : textureExtent;
++    const auto destinationExtent = upload ? textureExtent : linearExtent;
++    WMTOrigin source{};
++    WMTSize size = sourceExtent;
++    if (sourceBox) {
++      const auto &box = *sourceBox;
++      if (box.left > box.right || box.top > box.bottom || box.front > box.back ||
++          box.right > sourceExtent.width || box.bottom > sourceExtent.height || box.back > sourceExtent.depth)
++        return E_INVALIDARG;
++      source = {box.left, box.top, box.front};
++      size = {box.right - box.left, box.bottom - box.top, box.back - box.front};
++    }
++    if (!size.width || !size.height || !size.depth)
++      return S_OK;
++    if (destination.x > destinationExtent.width || size.width > destinationExtent.width - destination.x ||
++        destination.y > destinationExtent.height || size.height > destinationExtent.height - destination.y ||
++        destination.z > destinationExtent.depth || size.depth > destinationExtent.depth - destination.z)
++      return E_INVALIDARG;
++    if (((textureDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) ||
++         (format.Flag & MTL_DXGI_FORMAT_DEPTH_PLANER)) &&
++        (sourceBox || destination.x || destination.y || destination.z ||
++         size.width != textureExtent.width || size.height != textureExtent.height || size.depth != textureExtent.depth))
++      return E_INVALIDARG;
++
++    const auto linearOrigin = upload ? source : destination;
++    const UINT64 rowBytes = footprint.RowPitch;
++    const UINT64 sliceBytes = rowBytes * footprint.Height;
++    const UINT64 relative = sliceBytes * linearOrigin.z + rowBytes * linearOrigin.y + UINT64(pixelBytes) * linearOrigin.x;
++    const UINT64 end = relative + sliceBytes * (size.depth - 1) + rowBytes * (size.height - 1) +
++                        UINT64(pixelBytes) * size.width;
++    if (placed.Offset > buffer->length() || end > buffer->length() - placed.Offset)
++      return E_INVALIDARG;
++    if (!PreBlit())
++      return E_FAIL;
++
++    if (upload) {
++      auto &command = allocator_->EncodeBlitCommand<wmtcmd_blit_copy_from_buffer_to_texture>();
++      command.type = WMTBlitCommandCopyFromBufferToTexture;
++      command.src = buffer->current()->buffer();
++      command.src_offset = placed.Offset + relative;
++      command.bytes_per_row = rowBytes;
++      command.bytes_per_image = volume ? sliceBytes : 0;
++      command.size = size;
++      command.dst = texture->current()->texture();
++      command.level = level;
++      command.slice = slice;
++      command.origin = destination;
++    } else {
++      auto &command = allocator_->EncodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer>();
++      command.type = WMTBlitCommandCopyFromTextureToBuffer;
++      command.src = texture->current()->texture();
++      command.level = level;
++      command.slice = slice;
++      command.origin = source;
++      command.size = size;
++      command.dst = buffer->current()->buffer();
++      command.offset = placed.Offset + relative;
++      command.bytes_per_row = rowBytes;
++      command.bytes_per_image = volume ? sliceBytes : 0;
++    }
++    return S_OK;
++  }
+ #endif
+ 
+   void STDMETHODCALLTYPE
+@@ -670,6 +768,21 @@
+         );
+       }
+       return;
++    }
++    const bool upload = pDst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX &&
++                        pSrc->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
++    const bool download = pSrc->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX &&
++                          pDst->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
++    if (upload || download) {
++      if (FAILED(recording_status_) || encoder_count != std::numeric_limits<size_t>::max())
++        return;
++      const HRESULT status = CopyTextureStaging(upload ? *pDst : *pSrc, upload ? *pSrc : *pDst,
++                                                upload, {DstX, DstY, DstZ}, pSrcBox);
++      // Preserve full copies through the previous format-specific paths.
++      if (status != E_NOTIMPL || pSrcBox || DstX || DstY || DstZ) {
++        recording_status_ = status;
++        return;
++      }
+     }
+ #endif
+     if (!PreBlit())

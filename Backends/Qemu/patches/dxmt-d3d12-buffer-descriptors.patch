@@ -1,0 +1,402 @@
+--- a/src/d3d12/d3d12_buffer.cpp
++++ b/src/d3d12/d3d12_buffer.cpp
+@@ -144,18 +144,64 @@
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   CreateShaderResourceView(const D3D12_SHADER_RESOURCE_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) {
+-    IMPLEMENT_ME
+-    return S_OK;
++    if (!pDesc || pDesc->ViewDimension != D3D12_SRV_DIMENSION_BUFFER ||
++        (desc_.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
++        (pDesc->Buffer.Flags != D3D12_BUFFER_SRV_FLAG_NONE && pDesc->Buffer.Flags != D3D12_BUFFER_SRV_FLAG_RAW))
++      return E_INVALIDARG;
++    const auto &view = pDesc->Buffer;
++    return EncodeBufferView(Descriptor, pDesc->Format, view.FirstElement, view.NumElements,
++                            view.StructureByteStride, view.Flags == D3D12_BUFFER_SRV_FLAG_RAW);
+   };
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   CreateUnorderedAccessView(
+       ID3D12Resource *pCounter, const D3D12_UNORDERED_ACCESS_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor
+   ) {
+-    IMPLEMENT_ME
+-    return S_OK;
++    if (!pDesc || pDesc->ViewDimension != D3D12_UAV_DIMENSION_BUFFER ||
++        !(desc_.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ||
++        (pDesc->Buffer.Flags != D3D12_BUFFER_UAV_FLAG_NONE && pDesc->Buffer.Flags != D3D12_BUFFER_UAV_FLAG_RAW))
++      return E_INVALIDARG;
++    const auto &view = pDesc->Buffer;
++    if (pCounter)
++      return E_NOTIMPL;
++    if (view.CounterOffsetInBytes)
++      return E_INVALIDARG;
++    return EncodeBufferView(Descriptor, pDesc->Format, view.FirstElement, view.NumElements,
++                            view.StructureByteStride, view.Flags == D3D12_BUFFER_UAV_FLAG_RAW);
+   };
+ 
++  HRESULT
++  EncodeBufferView(D3D12_CPU_DESCRIPTOR_HANDLE destination, DXGI_FORMAT format, UINT64 first, UINT count,
++                   UINT structureStride, bool raw) {
++    if (!destination.ptr)
++      return E_INVALIDARG;
++    UINT elementBytes = structureStride;
++    if (raw) {
++      if (format != DXGI_FORMAT_R32_TYPELESS || structureStride ||
++          first % (D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT / sizeof(UINT)))
++        return E_INVALIDARG;
++      elementBytes = sizeof(UINT);
++    } else {
++      if (!structureStride)
++        return E_NOTIMPL;
++      constexpr UINT maxStructureStride = 2048;
++      if (format != DXGI_FORMAT_UNKNOWN || structureStride % sizeof(UINT) || structureStride > maxStructureStride)
++        return E_INVALIDARG;
++    }
++    const UINT64 capacity = desc_.Width / elementBytes;
++    if (first > capacity || count > capacity - first)
++      return E_INVALIDARG;
++
++    auto [heap, index] = GetShaderVisibleDescriptorHeap(device_, destination);
++    if (!count)
++      return heap->WriteDescriptor(index, {});
++    const UINT64 bytes = UINT64(count) * elementBytes;
++    if (bytes > std::numeric_limits<UINT>::max())
++      return E_NOTIMPL;
++    const UINT64 address = buffer->current()->gpuAddress() + first * elementBytes;
++    return heap->WriteDescriptor(index, {address, bytes});
++  }
++
+   virtual HRESULT STDMETHODCALLTYPE
+   CreateRenderTargetView(const D3D12_RENDER_TARGET_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) {
+     IMPLEMENT_ME
+--- a/src/d3d12/d3d12_descriptor_heap.cpp
++++ b/src/d3d12/d3d12_descriptor_heap.cpp
+@@ -24,23 +24,6 @@
+ 
+ namespace dxmt {
+ 
+-struct SRVTextureGPUStorage {
+-  uint64_t resource_id;
+-  uint64_t metadata;
+-  uint64_t padding[2];
+-};
+-
+-struct ShaderVisibleDescriptorGPUStorage {
+-  union {
+-    SRVTextureGPUStorage SRVTexture;
+-    CBVCommonStorage ConstantBuffer;
+-  };
+-
+-  ShaderVisibleDescriptorGPUStorage();
+-};
+-
+-static_assert(sizeof(ShaderVisibleDescriptorGPUStorage) == 32);
+-
+ inline uint64_t
+ TextureMetadata(uint32_t array_length, float min_lod) {
+   return ((uint64_t)array_length << 32) | (uint64_t)std::bit_cast<uint32_t>(min_lod);
+@@ -50,9 +33,9 @@
+ 
+   D3D12_DESCRIPTOR_HEAP_DESC desc_;
+ 
+-  std::vector<ShaderVisibleDescriptorCPUStorage> descriptors_;
++  std::vector<EncodedShaderDescriptor> cpu_descriptors_;
+   Rc<Buffer> buffer_;
+-  ShaderVisibleDescriptorGPUStorage *mapped_argument_buffer_ = nullptr;
++  EncodedShaderDescriptor *descriptors_ = nullptr;
+   uint64_t argument_buffer_gpu_address_ = 0;
+ 
+ public:
+@@ -60,45 +43,36 @@
+ 
+   HRESULT
+   Initialize(const D3D12_DESCRIPTOR_HEAP_DESC *pDesc) {
+-    if (!pDesc)
++    if (!pDesc || !pDesc->NumDescriptors || pDesc->NumDescriptors > (1u << 20) ||
++        pDesc->Type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+       return E_INVALIDARG;
+     desc_ = *pDesc;
+-    switch (pDesc->Type) {
+-    case D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV: {
+-      break;
+-    }
+-    default:
+-      return E_INVALIDARG;
+-    }
+-    descriptors_.resize(pDesc->NumDescriptors);
+-
+     if (pDesc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) {
+-      buffer_ = new Buffer(descriptors_.size() * sizeof(ShaderVisibleDescriptorGPUStorage), device_->GetMTLDevice());
+-
++      size_t bytes = pDesc->NumDescriptors * sizeof(EncodedShaderDescriptor);
++      buffer_ = new Buffer(bytes, device_->GetMTLDevice());
+       Flags<BufferAllocationFlag> flags;
+ #ifdef __i386__
+-      IMPLEMENT_ME
++      return E_NOTIMPL;
+ #endif
+-      buffer_->rename(buffer_->allocate(flags));
+-      mapped_argument_buffer_ =
+-          reinterpret_cast<ShaderVisibleDescriptorGPUStorage *>(buffer_->current()->mappedMemory(0));
+-      argument_buffer_gpu_address_ = buffer_->current()->gpuAddress();
++      auto allocation = buffer_->allocate(flags);
++      if (!allocation || !allocation->buffer() || !allocation->mappedMemory(0))
++        return E_OUTOFMEMORY;
++      descriptors_ = static_cast<EncodedShaderDescriptor *>(allocation->mappedMemory(0));
++      memset(descriptors_, 0, bytes);
++      argument_buffer_gpu_address_ = allocation->gpuAddress();
++      buffer_->rename(std::move(allocation));
+       device_->RegisterResidencyAndVA(buffer_->current());
+     } else {
+-      mapped_argument_buffer_ = reinterpret_cast<ShaderVisibleDescriptorGPUStorage *>(
+-          malloc(descriptors_.size() * sizeof(ShaderVisibleDescriptorGPUStorage))
+-      );
++      cpu_descriptors_.resize(pDesc->NumDescriptors);
++      descriptors_ = cpu_descriptors_.data();
+     }
+ 
+     return S_OK;
+   };
+ 
+   ~MTLD3D12DescriptorHeapImpl() {
+-    if (buffer_) {
++    if (buffer_ && buffer_->current())
+       device_->UnregisterResidencyAndVA(buffer_->current());
+-    } else {
+-      free(mapped_argument_buffer_);
+-    }
+   }
+ 
+   HRESULT
+@@ -163,36 +137,33 @@
+ 
+   virtual HRESULT
+   AddShaderResourceView(UINT Index, Texture *Texture, TextureViewKey View, FLOAT ResourceMinLODClamp) {
+-    if (Index >= descriptors_.size())
++    if (Index >= desc_.NumDescriptors)
+       return E_INVALIDARG;
+-    auto &cpu_storage = descriptors_[Index];
+-    cpu_storage.type = ShaderVisibleDescriptorType::SRVTexture;
+-    cpu_storage.SRVTexture.texture = Texture;
+-    cpu_storage.SRVTexture.view = View;
+-    if (mapped_argument_buffer_) {
+-      auto &texture_view = Texture->view(View);
+-      auto &gpu_storage = mapped_argument_buffer_[Index];
+-      gpu_storage.SRVTexture.resource_id = texture_view.gpuResourceID;
+-      gpu_storage.SRVTexture.metadata = TextureMetadata(Texture->arrayLength(View), ResourceMinLODClamp);
+-    }
+-    return S_OK;
++    const auto &texture_view = Texture->view(View);
++    return WriteDescriptor(Index, {texture_view.gpuResourceID, TextureMetadata(Texture->arrayLength(View), ResourceMinLODClamp)});
+   }
+-    virtual HRESULT
++  HRESULT
+   AddConstantBufferView(UINT Index, UINT64 VA, UINT32 SizeInBytes) {
+-    if (Index >= descriptors_.size())
++    return WriteDescriptor(Index, {VA, SizeInBytes});
++  }
++
++  HRESULT
++  WriteDescriptor(UINT index, const EncodedShaderDescriptor &descriptor) override {
++    if (index >= desc_.NumDescriptors)
+       return E_INVALIDARG;
+-    auto &cpu_storage = descriptors_[Index];
+-    cpu_storage.type = ShaderVisibleDescriptorType::ConstantBuffer;
+-    cpu_storage.ConstantBuffer.address = VA;
+-    cpu_storage.ConstantBuffer.size = SizeInBytes;
+-    if (mapped_argument_buffer_) {
+-      auto &gpu_storage = mapped_argument_buffer_[Index];
+-      gpu_storage.ConstantBuffer.address = VA;
+-      gpu_storage.ConstantBuffer.size = SizeInBytes;
+-    }
++    memcpy(descriptors_ + index, &descriptor, sizeof(descriptor));
+     return S_OK;
+   }
+ 
++  HRESULT
++  CopyFrom(UINT destination, const MTLD3D12DescriptorHeap *source, UINT first, UINT count) override {
++    const auto *heap = static_cast<const MTLD3D12DescriptorHeapImpl *>(source);
++    if (heap->buffer_ || destination > desc_.NumDescriptors || count > desc_.NumDescriptors - destination ||
++        first > heap->desc_.NumDescriptors || count > heap->desc_.NumDescriptors - first)
++      return E_INVALIDARG;
++    memmove(descriptors_ + destination, heap->descriptors_ + first, count * sizeof(EncodedShaderDescriptor));
++    return S_OK;
++  }
+ };
+ 
+ class MTLD3D12RenderTargetDescriptorHeapImpl : public MTLD3D12Pageable<MTLD3D12RenderTargetDescriptorHeap> {
+@@ -433,4 +404,4 @@
+   return E_INVALIDARG;
+ }
+ 
+-} // namespace dxmt
+\ No newline at end of file
++} // namespace dxmt
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -247,17 +247,25 @@
+ 
+   void STDMETHODCALLTYPE
+   CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) {
++    if (!Descriptor.ptr)
++      return;
+     auto [Heap, Index] = GetShaderVisibleDescriptorHeap(this, Descriptor);
+-    Heap->AddConstantBufferView(Index, pDesc->BufferLocation, pDesc->SizeInBytes);
++    if (pDesc)
++      Heap->AddConstantBufferView(Index, pDesc->BufferLocation, pDesc->SizeInBytes);
++    else
++      Heap->WriteDescriptor(Index, {});
+   };
+ 
+   void STDMETHODCALLTYPE
+   CreateShaderResourceView(
+       ID3D12Resource *pResource, const D3D12_SHADER_RESOURCE_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor
+   ) {
++    if (!Descriptor.ptr)
++      return;
+     if (!pResource) {
+-      // null descriptor
+-      IMPLEMENT_ME
++      auto [heap, index] = GetShaderVisibleDescriptorHeap(this, Descriptor);
++      heap->WriteDescriptor(index, {});
++      return;
+     }
+     auto d3d12res = static_cast<MTLD3D12Resource *>(pResource);
+     d3d12res->CreateShaderResourceView(pDesc, Descriptor);
+@@ -268,9 +276,12 @@
+       ID3D12Resource *pResource, ID3D12Resource *pCounter, const D3D12_UNORDERED_ACCESS_VIEW_DESC *pDesc,
+       D3D12_CPU_DESCRIPTOR_HANDLE Descriptor
+   ) {
++    if (!Descriptor.ptr)
++      return;
+     if (!pResource) {
+-      // null descriptor
+-      IMPLEMENT_ME
++      auto [heap, index] = GetShaderVisibleDescriptorHeap(this, Descriptor);
++      heap->WriteDescriptor(index, {});
++      return;
+     }
+     auto d3d12res = static_cast<MTLD3D12Resource *>(pResource);
+     d3d12res->CreateUnorderedAccessView(pCounter, pDesc, Descriptor);
+@@ -310,16 +321,61 @@
+       const D3D12_CPU_DESCRIPTOR_HANDLE *SrcDescriptorRangeOffsets, const UINT *SrcDescriptorRangeSizes,
+       D3D12_DESCRIPTOR_HEAP_TYPE DescriptorHeapType
+   ) {
+-    IMPLEMENT_ME
++    if (DescriptorHeapType != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV || !DstDescriptorRangeOffsets ||
++        !SrcDescriptorRangeOffsets)
++      return;
++    const auto rangeSize = [](const UINT *sizes, UINT index) { return sizes ? sizes[index] : 1u; };
++    UINT64 destinationCount = 0, sourceCount = 0;
++    for (UINT i = 0; i < DstDescriptorRangeCount; ++i)
++      destinationCount += rangeSize(DstDescriptorRangeSizes, i);
++    for (UINT i = 0; i < SrcDescriptorRangeCount; ++i)
++      sourceCount += rangeSize(SrcDescriptorRangeSizes, i);
++    if (destinationCount != sourceCount)
++      return;
++
++    UINT destinationRange = 0, destinationOffset = 0, sourceRange = 0, sourceOffset = 0;
++    while (destinationRange < DstDescriptorRangeCount && sourceRange < SrcDescriptorRangeCount) {
++      const UINT remainingDestination = rangeSize(DstDescriptorRangeSizes, destinationRange) - destinationOffset;
++      const UINT remainingSource = rangeSize(SrcDescriptorRangeSizes, sourceRange) - sourceOffset;
++      const UINT count = std::min(remainingDestination, remainingSource);
++      if (count && FAILED(CopyShaderDescriptors(
++          count, DstDescriptorRangeOffsets[destinationRange], destinationOffset,
++          SrcDescriptorRangeOffsets[sourceRange], sourceOffset)))
++        return;
++      destinationOffset += count;
++      sourceOffset += count;
++      if (count == remainingDestination) {
++        ++destinationRange;
++        destinationOffset = 0;
++      }
++      if (count == remainingSource) {
++        ++sourceRange;
++        sourceOffset = 0;
++      }
++    }
+   };
+ 
+   void STDMETHODCALLTYPE CopyDescriptorsSimple(
+       UINT DescriptorCount, const D3D12_CPU_DESCRIPTOR_HANDLE DstDescriptorRangeOffset,
+       const D3D12_CPU_DESCRIPTOR_HANDLE SrcDescriptorRangeOffset, D3D12_DESCRIPTOR_HEAP_TYPE DescriptorHeapType
+   ) {
+-    IMPLEMENT_ME
++    if (DescriptorHeapType == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && DescriptorCount)
++      CopyShaderDescriptors(DescriptorCount, DstDescriptorRangeOffset, 0, SrcDescriptorRangeOffset, 0);
+   };
+ 
++  HRESULT
++  CopyShaderDescriptors(UINT count, D3D12_CPU_DESCRIPTOR_HANDLE destination, UINT destinationOffset,
++                        D3D12_CPU_DESCRIPTOR_HANDLE source, UINT sourceOffset) {
++    if (!destination.ptr || !source.ptr)
++      return E_INVALIDARG;
++    auto [dst, dstIndex] = GetShaderVisibleDescriptorHeap(this, destination);
++    auto [src, srcIndex] = GetShaderVisibleDescriptorHeap(this, source);
++    if (destinationOffset > std::numeric_limits<UINT>::max() - dstIndex ||
++        sourceOffset > std::numeric_limits<UINT>::max() - srcIndex)
++      return E_INVALIDARG;
++    return dst->CopyFrom(dstIndex + destinationOffset, src, srcIndex + sourceOffset, count);
++  }
++
+ #ifdef DXMT_NATIVE
+   D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE
+   GetResourceAllocationInfo(UINT, UINT, const D3D12_RESOURCE_DESC *) override {
+--- a/src/d3d12/d3d12_descriptor_heap.hpp
++++ b/src/d3d12/d3d12_descriptor_heap.hpp
+@@ -74,38 +74,24 @@
+ 
+ static_assert(sizeof(EMBEDDED_DESCRIPTOR_HANDLE) == sizeof(D3D12_CPU_DESCRIPTOR_HANDLE));
+ 
+-enum class ShaderVisibleDescriptorType {
+-  Null,
+-  SRVTexture,
+-  ConstantBuffer,
++// Matches the 32-byte slots consumed by the DXBC root-signature bindings.
++struct EncodedShaderDescriptor {
++  uint64_t resource = 0;
++  uint64_t metadata = 0;
++  uint64_t counter = 0;
++  uint64_t reserved = 0;
+ };
++static_assert(sizeof(EncodedShaderDescriptor) == 32);
+ 
+-struct SRVTextureCPUStorage {
+-  Texture *texture = nullptr;
+-  TextureViewKey view{};
+-};
+-
+-struct CBVCommonStorage {
+-  uint64_t address = 0;
+-  uint64_t size = 0;
+-};
+-
+-struct ShaderVisibleDescriptorCPUStorage {
+-  ShaderVisibleDescriptorType type;
+-  union {
+-    SRVTextureCPUStorage SRVTexture;
+-    CBVCommonStorage ConstantBuffer;
+-  };
+-
+-  ShaderVisibleDescriptorCPUStorage() : type(ShaderVisibleDescriptorType::Null) {}
+-};
+-
+ class MTLD3D12DescriptorHeap : public ID3D12DescriptorHeap {
+ public:
+   virtual HRESULT
+   AddShaderResourceView(UINT Index, Texture *Texture, TextureViewKey View, FLOAT ResourceMinLODClamp) = 0;
+ 
+   virtual HRESULT AddConstantBufferView(UINT Index, UINT64 VA, UINT32 SizeInBytes) = 0;
++
++  virtual HRESULT WriteDescriptor(UINT index, const EncodedShaderDescriptor &descriptor) = 0;
++  virtual HRESULT CopyFrom(UINT destination, const MTLD3D12DescriptorHeap *source, UINT first, UINT count) = 0;
+ };
+ 
+ class MTLD3D12SamplerDescriptorHeap : public ID3D12DescriptorHeap {
+@@ -128,4 +114,4 @@
+   virtual MTL_RENDER_TARGET_DESC GetRenderTarget(UINT Index) = 0;
+ };
+ 
+-} // namespace dxmt
+\ No newline at end of file
++} // namespace dxmt

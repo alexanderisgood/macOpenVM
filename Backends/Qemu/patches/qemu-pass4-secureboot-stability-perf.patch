@@ -1,0 +1,936 @@
+--- a/audio/coreaudio.m
++++ b/audio/coreaudio.m
+@@ -26,7 +26,11 @@
+ #include <CoreAudio/CoreAudio.h>
+ #include <math.h>
+ #include <pthread.h>            /* pthread_X */
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
+ 
++#include "qemu/atomic.h"
+ #include "qemu/main-loop.h"
+ #include "qemu/module.h"
+ #include "qemu/error-report.h"
+@@ -305,7 +309,103 @@
+ COREAUDIO_WRAPPER_FUNC(write, size_t, (HWVoiceOut *hw, void *buf, size_t size),
+                        (hw, buf, size))
+ #undef COREAUDIO_WRAPPER_FUNC
++
++/* Called under BQL after stopping the device, never from its realtime callback.
++ * A fixed process-wide budget prevents repeated device changes growing logs.
++ * The realtime callback reads this atomically to skip per-sample diagnostic
++ * scanning once the report budget is spent. */
++static unsigned mvo_playback_report_budget = 8;
++
++static inline void mvo_accumulate_audio_stats(CoreaudioVoiceOut *core,
++                                              const float *samples,
++                                              size_t count)
++{
++    size_t i = 0;
++    uint64_t nonfinite = 0;
++    uint64_t out_of_range = 0;
++    uint64_t nonzero = 0;
++    double peak = core->mvo_peak;
++    double square_sum = core->mvo_square_sum;
++
++    core->mvo_measured_samples += count;
++
++#if defined(__aarch64__)
++    const uint32x4_t exp_mask = vdupq_n_u32(0x7f800000u);
++    const float32x4_t vone = vdupq_n_f32(1.0f);
++    const float32x4_t veps = vdupq_n_f32(0.000001f);
++    float32x4_t vpeak = vdupq_n_f32(0.0f);
++    float64x2_t vsq0 = vdupq_n_f64(0.0);
++    float64x2_t vsq1 = vdupq_n_f64(0.0);
++    uint32x4_t v_oor = vdupq_n_u32(0);
++    uint32x4_t v_nz = vdupq_n_u32(0);
++
++    for (; i + 4 <= count; i += 4) {
++        float32x4_t v = vld1q_f32(samples + i);
++        uint32x4_t nonfin = vceqq_u32(vandq_u32(vreinterpretq_u32_f32(v), exp_mask), exp_mask);
++        if (__builtin_expect(vmaxvq_u32(nonfin) == 0, 1)) {
++            float32x4_t mag = vabsq_f32(v);
++            vpeak = vmaxq_f32(vpeak, mag);
++            float64x2_t lo = vcvt_f64_f32(vget_low_f32(v));
++            float64x2_t hi = vcvt_high_f64_f32(v);
++            vsq0 = vfmaq_f64(vsq0, lo, lo);
++            vsq1 = vfmaq_f64(vsq1, hi, hi);
++            v_oor = vsubq_u32(v_oor, vcgtq_f32(mag, vone));
++            v_nz = vsubq_u32(v_nz, vcgtq_f32(mag, veps));
++        } else {
++            for (size_t j = 0; j < 4; j++) {
++                float f = samples[i + j];
++                double value = f;
++                if (!isfinite(value)) {
++                    nonfinite++;
++                } else {
++                    double magnitude = fabs(value);
++                    peak = MAX(peak, magnitude);
++                    square_sum += value * value;
++                    if (magnitude > 1.0) {
++                        out_of_range++;
++                    }
++                }
++                if (f > 0.000001f || f < -0.000001f) {
++                    nonzero++;
++                }
++            }
++        }
++    }
++    double vec_peak = (double)vmaxvq_f32(vpeak);
++    if (vec_peak > peak) {
++        peak = vec_peak;
++    }
++    float64x2_t vsq = vaddq_f64(vsq0, vsq1);
++    square_sum += vgetq_lane_f64(vsq, 0) + vgetq_lane_f64(vsq, 1);
++    out_of_range += vaddvq_u32(v_oor);
++    nonzero += vaddvq_u32(v_nz);
++#endif
+ 
++    for (; i < count; i++) {
++        float f = samples[i];
++        double value = f;
++        if (!isfinite(value)) {
++            nonfinite++;
++        } else {
++            double magnitude = fabs(value);
++            peak = MAX(peak, magnitude);
++            square_sum += value * value;
++            if (magnitude > 1.0) {
++                out_of_range++;
++            }
++        }
++        if (f > 0.000001f || f < -0.000001f) {
++            nonzero++;
++        }
++    }
++
++    core->mvo_nonfinite_samples += nonfinite;
++    core->mvo_out_of_range_samples += out_of_range;
++    core->mvo_nonzero_samples += nonzero;
++    core->mvo_peak = peak;
++    core->mvo_square_sum = square_sum;
++}
++
+ /*
+  * callback to feed audiooutput buffer. called without BQL.
+  * allowed to lock "buf_mutex", but disallowed to have any other locks.
+@@ -378,24 +478,11 @@
+ 
+         memcpy(out, hw->buf_emul + start, write_len);
+         /* The device format is interleaved float32. Count non-silent samples
+-         * without recording samples, timing or guest content. */
+-        const float *samples = out;
+-        for (size_t i = 0; i < write_len / sizeof(float); i++) {
+-            double value = samples[i];
+-            core->mvo_measured_samples++;
+-            if (!isfinite(value)) {
+-                core->mvo_nonfinite_samples++;
+-            } else {
+-                double magnitude = fabs(value);
+-                core->mvo_peak = MAX(core->mvo_peak, magnitude);
+-                core->mvo_square_sum += value * value;
+-                if (magnitude > 1.0) {
+-                    core->mvo_out_of_range_samples++;
+-                }
+-            }
+-            if (samples[i] > 0.000001f || samples[i] < -0.000001f) {
+-                core->mvo_nonzero_samples++;
+-            }
++         * without recording samples, timing or guest content while diagnostic
++         * report budget remains. */
++        if (qatomic_read(&mvo_playback_report_budget) > 0) {
++            mvo_accumulate_audio_stats(core, (const float *)out,
++                                       write_len / sizeof(float));
+         }
+         hw->pending_emul -= write_len;
+         len -= write_len;
+@@ -560,25 +647,25 @@
+     }
+ 
+     /* remove callback */
+-    status = AudioDeviceDestroyIOProcID(core->device_id,
+-                                        core->ioprocid);
+-    if (status != kAudioHardwareBadDeviceError && status != kAudioHardwareNoError) {
+-        coreaudio_logerr(status, "Could not remove IOProc");
++    if (core->ioprocid != NULL) {
++        status = AudioDeviceDestroyIOProcID(core->device_id,
++                                            core->ioprocid);
++        if (status != kAudioHardwareBadDeviceError && status != kAudioHardwareNoError) {
++            coreaudio_logerr(status, "Could not remove IOProc");
++        }
++        core->ioprocid = NULL;
+     }
+     core->device_id = kAudioDeviceUnknown;
+ }
+ 
+-/* Called under BQL after stopping the device, never from its realtime callback.
+- * A fixed process-wide budget prevents repeated device changes growing logs. */
+-static unsigned mvo_playback_report_budget = 8;
+-
+ static void mvo_report_playback(CoreaudioVoiceOut *core)
+ {
+     uint64_t callbacks, frames, samples, underruns;
+     uint64_t measured, nonfinite, out_of_range;
+     double peak, square_sum;
+     UInt32 buffers, channels, bytes;
+-    if (!mvo_playback_report_budget ||
++    unsigned budget = qatomic_read(&mvo_playback_report_budget);
++    if (!budget ||
+         coreaudio_voice_out_buf_lock(core, "mvo_report_playback")) {
+         return;
+     }
+@@ -595,7 +682,7 @@
+     channels = core->mvo_callback_channels;
+     bytes = core->mvo_callback_bytes;
+     coreaudio_voice_out_buf_unlock(core, "mvo_report_playback");
+-    mvo_playback_report_budget--;
++    qatomic_set(&mvo_playback_report_budget, budget - 1);
+     info_report("macOpenVM audio playback: callbacks=%" PRIu64
+                 " delivered_frames=%" PRIu64 " nonzero_samples=%" PRIu64
+                 " underrun_callbacks=%" PRIu64,
+@@ -713,6 +800,7 @@
+     if (status != kAudioHardwareNoError) {
+         coreaudio_playback_logerr(status,
+                                   "Could not listen to voice property change");
++        pthread_mutex_destroy(&core->buf_mutex);
+         return -1;
+     }
+ 
+@@ -727,7 +815,7 @@
+             coreaudio_playback_logerr(status,
+                                       "Could not remove voice property change listener");
+         }
+-
++        pthread_mutex_destroy(&core->buf_mutex);
+         return -1;
+     }
+ 
+--- a/hw/display/virtio-gpu-virgl.c
++++ b/hw/display/virtio-gpu-virgl.c
+@@ -646,7 +646,7 @@
+                                 struct virtio_gpu_ctrl_command *cmd)
+ {
+     struct virtio_gpu_cmd_submit cs;
+-    uint8_t stack_buf[4096];
++    uint8_t stack_buf[16384];
+     bool heap_buf;
+     void *buf;
+     size_t s;
+@@ -1264,6 +1264,9 @@
+     VirtIOGPU *g = opaque;
+     struct virtio_gpu_ctrl_command *cmd, *tmp;
+ 
++    if (unlikely(QTAILQ_EMPTY(&g->fenceq))) {
++        return;
++    }
+     virtio_gpu_ctrl_notify_begin(g);
+     QTAILQ_FOREACH_SAFE(cmd, &g->fenceq, next, tmp) {
+         /*
+@@ -1296,6 +1299,9 @@
+     VirtIOGPU *g = opaque;
+     struct virtio_gpu_ctrl_command *cmd, *tmp;
+ 
++    if (unlikely(QTAILQ_EMPTY(&g->fenceq))) {
++        return;
++    }
+     virtio_gpu_ctrl_notify_begin(g);
+     QTAILQ_FOREACH_SAFE(cmd, &g->fenceq, next, tmp) {
+         if (cmd->cmd_hdr.flags & VIRTIO_GPU_FLAG_INFO_RING_IDX &&
+@@ -1343,6 +1349,9 @@
+     }
+ 
+     QSLIST_MOVE_ATOMIC(&async_fenceq, &gl->async_fenceq);
++    if (QSLIST_EMPTY(&async_fenceq)) {
++        return;
++    }
+ 
+     virtio_gpu_ctrl_notify_begin(g);
+     while (!QSLIST_EMPTY(&async_fenceq)) {
+@@ -1350,35 +1359,37 @@
+ 
+         QSLIST_REMOVE_HEAD(&async_fenceq, next);
+ 
+-        QTAILQ_FOREACH_SAFE(cmd, &g->fenceq, next, tmp) {
+-            /*
+-             * the guest can end up emitting fences out of order
+-             * so we should check all fenced cmds not just the first one.
+-             */
+-            /* Global fences and per-context rings are separate timelines.
+-             * A context callback must never complete a global command. */
+-            bool command_context = cmd->cmd_hdr.flags & VIRTIO_GPU_FLAG_INFO_RING_IDX;
+-            bool fence_context = f->ring_idx != UINT32_MAX;
+-            if (command_context != fence_context ||
+-                cmd->cmd_hdr.fence_id > f->fence_id) {
+-                continue;
+-            }
+-            if (command_context) {
+-                if (cmd->cmd_hdr.ring_idx != f->ring_idx) {
++        if (!QTAILQ_EMPTY(&g->fenceq)) {
++            QTAILQ_FOREACH_SAFE(cmd, &g->fenceq, next, tmp) {
++                /*
++                 * the guest can end up emitting fences out of order
++                 * so we should check all fenced cmds not just the first one.
++                 */
++                /* Global fences and per-context rings are separate timelines.
++                 * A context callback must never complete a global command. */
++                bool command_context = cmd->cmd_hdr.flags & VIRTIO_GPU_FLAG_INFO_RING_IDX;
++                bool fence_context = f->ring_idx != UINT32_MAX;
++                if (command_context != fence_context ||
++                    cmd->cmd_hdr.fence_id > f->fence_id) {
+                     continue;
+                 }
+-                if (cmd->cmd_hdr.ctx_id != f->ctx_id) {
+-                    continue;
++                if (command_context) {
++                    if (cmd->cmd_hdr.ring_idx != f->ring_idx) {
++                        continue;
++                    }
++                    if (cmd->cmd_hdr.ctx_id != f->ctx_id) {
++                        continue;
++                    }
+                 }
+-            }
+-            virtio_gpu_ctrl_response_nodata(g, cmd, VIRTIO_GPU_RESP_OK_NODATA);
+-            QTAILQ_REMOVE(&g->fenceq, cmd, next);
+-            g_free(cmd);
+-            /* Akihiko Odaki, upstream v3 7/9 (2026-09-08): one decrement
+-             * per completed command, not per possibly coalesced callback. */
+-            g->inflight--;
+-            if (virtio_gpu_stats_enabled(g->parent_obj.conf)) {
+-                trace_virtio_gpu_dec_inflight_fences(g->inflight);
++                virtio_gpu_ctrl_response_nodata(g, cmd, VIRTIO_GPU_RESP_OK_NODATA);
++                QTAILQ_REMOVE(&g->fenceq, cmd, next);
++                g_free(cmd);
++                /* Akihiko Odaki, upstream v3 7/9 (2026-09-08): one decrement
++                 * per completed command, not per possibly coalesced callback. */
++                g->inflight--;
++                if (virtio_gpu_stats_enabled(g->parent_obj.conf)) {
++                    trace_virtio_gpu_dec_inflight_fences(g->inflight);
++                }
+             }
+         }
+ 
+--- a/hw/uefi/var-service-auth.c
++++ b/hw/uefi/var-service-auth.c
+@@ -88,7 +88,7 @@
+ 
+     var = uefi_vars_find_variable(uv, EfiGlobalVariable,
+                                   name_setup_mode, sizeof(name_setup_mode));
+-    if (var) {
++    if (var && var->data && var->data_size >= 1) {
+         value = var->data;
+         if (value[0] == SETUP_MODE) {
+             return true;
+@@ -104,7 +104,7 @@
+ 
+     var = uefi_vars_find_variable(uv, EfiCustomModeEnable,
+                                   name_custom_mode, sizeof(name_custom_mode));
+-    if (var) {
++    if (var && var->data && var->data_size >= 1) {
+         value = var->data;
+         if (value[0] == CUSTOM_SECURE_BOOT_MODE) {
+             return true;
+@@ -286,7 +286,7 @@
+         uefi_str_equal(var->name, var->name_size,
+                        name_sb_enable, sizeof(name_sb_enable)) &&
+         uv->force_secure_boot &&
+-        value[0] != SECURE_BOOT_ENABLE) {
++        (!value || var->data_size < 1 || value[0] != SECURE_BOOT_ENABLE)) {
+         return EFI_WRITE_PROTECTED;
+     }
+ 
+@@ -331,7 +331,7 @@
+     sbe = SECURE_BOOT_DISABLE;
+     sbe_var = uefi_vars_find_variable(uv, EfiSecureBootEnableDisable,
+                                       name_sb_enable, sizeof(name_sb_enable));
+-    if (sbe_var) {
++    if (sbe_var && sbe_var->data && sbe_var->data_size >= 1) {
+         if (platform_mode == USER_MODE) {
+             sbe = ((uint8_t *)sbe_var->data)[0];
+         }
+--- a/hw/uefi/var-service-json.c
++++ b/hw/uefi/var-service-json.c
+@@ -174,13 +174,55 @@
+ {
+     if (uv->jsonfile) {
+         uv->jsonfd = qemu_create(uv->jsonfile, O_RDWR | O_BINARY, 0666, errp);
++    }
++}
++
++static bool uefi_vars_write_all(int fd, const void *buf, size_t len)
++{
++    const uint8_t *ptr = buf;
++    size_t done = 0;
++
++    while (done < len) {
++        ssize_t rc = write(fd, ptr + done, len - done);
++        if (rc < 0) {
++            if (errno == EINTR) {
++                continue;
++            }
++            return false;
++        }
++        if (rc == 0) {
++            return false;
++        }
++        done += (size_t)rc;
++    }
++    return true;
++}
++
++static bool uefi_vars_read_all(int fd, void *buf, size_t len)
++{
++    uint8_t *ptr = buf;
++    size_t done = 0;
++
++    while (done < len) {
++        ssize_t rc = read(fd, ptr + done, len - done);
++        if (rc < 0) {
++            if (errno == EINTR) {
++                continue;
++            }
++            return false;
++        }
++        if (rc == 0) {
++            return false;
++        }
++        done += (size_t)rc;
+     }
++    return true;
+ }
+ 
+ void uefi_vars_json_save(uefi_vars_state *uv)
+ {
+     g_autoptr(GString) gstr = NULL;
+-    int rc;
++    off_t pos;
+ 
+     if (uv->jsonfd == -1) {
+         return;
+@@ -188,21 +230,19 @@
+ 
+     gstr = uefi_vars_to_json(uv);
+ 
+-    rc = lseek(uv->jsonfd, 0, SEEK_SET);
+-    if (rc < 0) {
++    pos = lseek(uv->jsonfd, 0, SEEK_SET);
++    if (pos < 0) {
+         warn_report("%s: lseek error", __func__);
+         return;
+     }
+ 
+-    rc = ftruncate(uv->jsonfd, 0);
+-    if (rc != 0) {
+-        warn_report("%s: ftruncate error", __func__);
++    if (!uefi_vars_write_all(uv->jsonfd, gstr->str, gstr->len)) {
++        warn_report("%s: write error", __func__);
+         return;
+     }
+ 
+-    rc = write(uv->jsonfd, gstr->str, gstr->len);
+-    if (rc != gstr->len) {
+-        warn_report("%s: write error", __func__);
++    if (ftruncate(uv->jsonfd, (off_t)gstr->len) != 0) {
++        warn_report("%s: ftruncate error", __func__);
+         return;
+     }
+ 
+@@ -211,12 +251,11 @@
+ 
+ void uefi_vars_json_load(uefi_vars_state *uv, Error **errp)
+ {
+-    UefiVarStore *vs;
++    UefiVarStore *vs = NULL;
+     QObject *qobj;
+     Visitor *v;
+     char *str;
+-    ssize_t len;
+-    int rc;
++    off_t len;
+ 
+     if (uv->jsonfd == -1) {
+         return;
+@@ -232,10 +271,9 @@
+         return;
+     }
+ 
+-    str = g_malloc(len + 1);
+-    lseek(uv->jsonfd, 0, SEEK_SET);
+-    rc = read(uv->jsonfd, str, len);
+-    if (rc != len) {
++    str = g_malloc((size_t)len + 1);
++    if (lseek(uv->jsonfd, 0, SEEK_SET) < 0 ||
++        !uefi_vars_read_all(uv->jsonfd, str, (size_t)len)) {
+         warn_report("%s: read error", __func__);
+         g_free(str);
+         return;
+@@ -243,11 +281,15 @@
+     str[len] = 0;
+ 
+     qobj = qobject_from_json(str, errp);
++    if (!qobj) {
++        g_free(str);
++        return;
++    }
+     v = qobject_input_visitor_new(qobj);
+     visit_type_UefiVarStore(v, NULL, &vs, errp);
+     visit_free(v);
+ 
+-    if (!(*errp)) {
++    if (!(*errp) && vs) {
+         uefi_vars_from_qapi(uv, vs);
+         uefi_vars_update_storage(uv);
+         if (uv->used_storage > uv->max_storage) {
+--- a/hw/uefi/var-service-pkcs7.c
++++ b/hw/uefi/var-service-pkcs7.c
+@@ -69,39 +69,118 @@
+  * identifies them as pkcs7 signatures.  openssl and gnutls will not parse them
+  * without the envelope though.  So add it if needed.
+  */
++static size_t der_length_encoded_size(size_t len)
++{
++    if (len < 0x80) {
++        return 1;
++    }
++    if (len <= 0xff) {
++        return 2;
++    }
++    if (len <= 0xffff) {
++        return 3;
++    }
++    if (len <= 0xffffff) {
++        return 4;
++    }
++    return 5;
++}
++
++static size_t write_der_length(uint8_t *dst, size_t len)
++{
++    if (len < 0x80) {
++        dst[0] = (uint8_t)len;
++        return 1;
++    }
++    if (len <= 0xff) {
++        dst[0] = 0x81;
++        dst[1] = (uint8_t)len;
++        return 2;
++    }
++    if (len <= 0xffff) {
++        dst[0] = 0x82;
++        dst[1] = (uint8_t)(len >> 8);
++        dst[2] = (uint8_t)(len & 0xff);
++        return 3;
++    }
++    if (len <= 0xffffff) {
++        dst[0] = 0x83;
++        dst[1] = (uint8_t)(len >> 16);
++        dst[2] = (uint8_t)((len >> 8) & 0xff);
++        dst[3] = (uint8_t)(len & 0xff);
++        return 4;
++    }
++    dst[0] = 0x84;
++    dst[1] = (uint8_t)(len >> 24);
++    dst[2] = (uint8_t)((len >> 16) & 0xff);
++    dst[3] = (uint8_t)((len >> 8) & 0xff);
++    dst[4] = (uint8_t)(len & 0xff);
++    return 5;
++}
++
++static bool has_signed_data_content_info(const gnutls_datum_t *pkcs7,
++                                         const uint8_t signed_data_oid[9])
++{
++    size_t pos;
++
++    if (!pkcs7->data || pkcs7->size < 2 || pkcs7->data[0] != 0x30) {
++        return false;
++    }
++    if (pkcs7->data[1] < 0x80) {
++        pos = 2;
++    } else if (pkcs7->data[1] == 0x80) {
++        /* indefinite-length ContentInfo SEQUENCE */
++        pos = 2;
++    } else {
++        uint8_t len_bytes = pkcs7->data[1] & 0x7f;
++        if (len_bytes == 0 || len_bytes > 4) {
++            return false;
++        }
++        pos = 2 + len_bytes;
++    }
++    /* Expect OID (0x06 0x09 signed_data_oid) followed by [0] EXPLICIT (0xa0). */
++    if (pkcs7->size < pos + 12) {
++        return false;
++    }
++    return pkcs7->data[pos] == 0x06 &&
++           pkcs7->data[pos + 1] == 0x09 &&
++           memcmp(pkcs7->data + pos + 2, signed_data_oid, 9) == 0 &&
++           pkcs7->data[pos + 11] == 0xa0;
++}
++
+ static void wrap_pkcs7(gnutls_datum_t *pkcs7)
+ {
+-    static uint8_t signed_data_oid[9] = {
++    static const uint8_t signed_data_oid[9] = {
+         0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02
+     };
+     gnutls_datum_t wrap;
++    size_t inner_len_size, seq_content_len, outer_len_size, pos = 0;
+ 
+-    if (pkcs7->size > 16 &&
+-        pkcs7->data[4] == 0x06 &&
+-        pkcs7->data[5] == 0x09 &&
+-        memcmp(pkcs7->data + 6, signed_data_oid, sizeof(signed_data_oid)) == 0 &&
+-        pkcs7->data[15] == 0xa0 &&
+-        pkcs7->data[16] == 0x82) {
++    if (has_signed_data_content_info(pkcs7, signed_data_oid)) {
+         return;
+     }
+ 
+-    wrap.size = pkcs7->size + 19;
+-    wrap.data = g_malloc(wrap.size);
++    inner_len_size = der_length_encoded_size(pkcs7->size);
++    /* OID TLV (2 + 9) + [0] EXPLICIT tag (1) + inner length + payload */
++    seq_content_len = 11 + 1 + inner_len_size + pkcs7->size;
++    outer_len_size = der_length_encoded_size(seq_content_len);
+ 
+-    wrap.data[0] = 0x30;
+-    wrap.data[1] = 0x82;
+-    wrap.data[2] = (wrap.size - 4) >> 8;
+-    wrap.data[3] = (wrap.size - 4) & 0xff;
+-    wrap.data[4] = 0x06;
+-    wrap.data[5] = 0x09;
+-    memcpy(wrap.data + 6, signed_data_oid, sizeof(signed_data_oid));
++    wrap.size = 1 + outer_len_size + seq_content_len;
++    wrap.data = g_malloc(wrap.size);
+ 
+-    wrap.data[15] = 0xa0;
+-    wrap.data[16] = 0x82;
+-    wrap.data[17] = pkcs7->size >> 8;
+-    wrap.data[18] = pkcs7->size & 0xff;
+-    memcpy(wrap.data + 19, pkcs7->data, pkcs7->size);
++    wrap.data[pos++] = 0x30;
++    pos += write_der_length(wrap.data + pos, seq_content_len);
++    wrap.data[pos++] = 0x06;
++    wrap.data[pos++] = 0x09;
++    memcpy(wrap.data + pos, signed_data_oid, sizeof(signed_data_oid));
++    pos += sizeof(signed_data_oid);
+ 
++    wrap.data[pos++] = 0xa0;
++    pos += write_der_length(wrap.data + pos, pkcs7->size);
++    memcpy(wrap.data + pos, pkcs7->data, pkcs7->size);
++    pos += pkcs7->size;
++    assert(pos == wrap.size);
++
+     g_free(pkcs7->data);
+     *pkcs7 = wrap;
+ }
+@@ -183,7 +262,7 @@
+     size_t cn_size = 0;
+     uint8_t fp[AUTHVAR_DIGEST_SIZE];
+     size_t fp_size = sizeof(fp);
+-    gnutls_hash_hd_t hash;
++    gnutls_hash_hd_t hash = NULL;
+     int rc;
+ 
+     /* get signer CN */
+@@ -233,10 +312,14 @@
+         goto err;
+     }
+     gnutls_hash_deinit(hash, hash_digest);
++    g_free(cn);
+ 
+     return 0;
+ 
+ err:
++    if (hash) {
++        gnutls_hash_deinit(hash, NULL);
++    }
+     g_free(cn);
+     return rc;
+ }
+@@ -264,6 +347,9 @@
+     int n, rc;
+ 
+     n = gnutls_pkcs7_get_crt_count(pkcs7);
++    if (n <= 0) {
++        goto done;
++    }
+ 
+     /* first is signer certificate */
+     rc = gnutls_pkcs7_get_crt_raw2(pkcs7, 0, &signer_data);
+@@ -281,7 +367,6 @@
+     if (rc < 0) {
+         warn_report("gnutls_x509_crt_import error: %s",
+                     gnutls_strerror(rc));
+-        gnutls_x509_crt_deinit(signer);
+         goto done;
+     }
+ 
+@@ -415,6 +500,10 @@
+         goto out;
+     }
+ 
++    if (!tlist) {
++        goto out;
++    }
++
+     rc = gnutls_pkcs7_verify(pkcs7, tlist,
+                              NULL, 0,
+                              0, signed_data,
+--- a/hw/uefi/var-service-siglist.c
++++ b/hw/uefi/var-service-siglist.c
+@@ -58,17 +58,41 @@
+     QTAILQ_INSERT_TAIL(&siglist->sha256, h, next);
+ }
+ 
++/*
++ * Preserve an unrecognized signature list verbatim (with duplicate check) so
++ * EFI_VARIABLE_APPEND_WRITE on db/dbx does not silently drop non-X509/SHA256
++ * entries such as SHA-384, SHA-512, or X509-SHA256 revocations.
++ */
++static void uefi_vars_siglist_add_raw(uefi_vars_siglist *siglist,
++                                      void *data, uint64_t size)
++{
++    uefi_vars_raw_siglist *r;
++
++    QTAILQ_FOREACH(r, &siglist->raw, next) {
++        if (r->size == size && memcmp(r->data, data, size) == 0) {
++            return;
++        }
++    }
++
++    r = g_malloc(sizeof(*r) + size);
++    r->size = size;
++    memcpy(r->data, data, size);
++    QTAILQ_INSERT_TAIL(&siglist->raw, r, next);
++}
++
+ void uefi_vars_siglist_init(uefi_vars_siglist *siglist)
+ {
+     memset(siglist, 0, sizeof(*siglist));
+     QTAILQ_INIT(&siglist->x509);
+     QTAILQ_INIT(&siglist->sha256);
++    QTAILQ_INIT(&siglist->raw);
+ }
+ 
+ void uefi_vars_siglist_free(uefi_vars_siglist *siglist)
+ {
+     uefi_vars_cert *c, *cs;
+     uefi_vars_hash *h, *hs;
++    uefi_vars_raw_siglist *r, *rs;
+ 
+     QTAILQ_FOREACH_SAFE(c, &siglist->x509, next, cs) {
+         QTAILQ_REMOVE(&siglist->x509, c, next);
+@@ -78,6 +102,10 @@
+         QTAILQ_REMOVE(&siglist->sha256, h, next);
+         g_free(h);
+     }
++    QTAILQ_FOREACH_SAFE(r, &siglist->raw, next, rs) {
++        QTAILQ_REMOVE(&siglist->raw, r, next);
++        g_free(r);
++    }
+ }
+ 
+ /*
+@@ -104,12 +132,12 @@
+         if (uadd64_overflow(sizeof(*efilist), efilist->header_size, &start)) {
+             break;
+         }
+-        if (efilist->sig_size <= sizeof(QemuUUID)) {
++        if (start > efilist->siglist_size || efilist->sig_size <= sizeof(QemuUUID)) {
+             break;
+         }
+ 
+         if (qemu_uuid_is_equal(&efilist->guid_type, &EfiCertX509Guid)) {
+-            if (start + efilist->sig_size != efilist->siglist_size) {
++            if (efilist->siglist_size - start != efilist->sig_size) {
+                 break;
+             }
+             uefi_vars_siglist_add_x509(siglist,
+@@ -121,7 +149,7 @@
+             if (efilist->sig_size != sizeof(QemuUUID) + 32) {
+                 break;
+             }
+-            if (start + efilist->sig_size > efilist->siglist_size) {
++            if (efilist->siglist_size - start < efilist->sig_size) {
+                 break;
+             }
+             while (start <= efilist->siglist_size - efilist->sig_size) {
+@@ -132,10 +160,7 @@
+             }
+ 
+         } else {
+-            QemuUUID be = qemu_uuid_bswap(efilist->guid_type);
+-            char *str_uuid = qemu_uuid_unparse_strdup(&be);
+-            warn_report("%s: unknown type (%s)", __func__, str_uuid);
+-            g_free(str_uuid);
++            uefi_vars_siglist_add_raw(siglist, data, efilist->siglist_size);
+         }
+ 
+         data += efilist->siglist_size;
+@@ -147,6 +172,7 @@
+ {
+     uefi_vars_cert *c;
+     uefi_vars_hash *h;
++    uefi_vars_raw_siglist *r;
+     uint64_t size = 0;
+ 
+     QTAILQ_FOREACH(c, &siglist->x509, next) {
+@@ -160,6 +186,10 @@
+         }
+     }
+ 
++    QTAILQ_FOREACH(r, &siglist->raw, next) {
++        size += r->size;
++    }
++
+     return size;
+ }
+ 
+@@ -171,6 +201,7 @@
+ {
+     uefi_vars_cert *c;
+     uefi_vars_hash *h;
++    uefi_vars_raw_siglist *r;
+     efi_siglist *efilist;
+     uint64_t pos = 0, start;
+     uint32_t i;
+@@ -211,5 +242,10 @@
+         pos += efilist->siglist_size;
+     }
+ 
++    QTAILQ_FOREACH(r, &siglist->raw, next) {
++        memcpy(data + pos, r->data, r->size);
++        pos += r->size;
++    }
++
+     assert(pos == size);
+ }
+--- a/hw/uefi/var-service-vars.c
++++ b/hw/uefi/var-service-vars.c
+@@ -299,12 +299,19 @@
+     uefi_vars_siglist_parse(&siglist, new_var->data, new_var->data_size);
+ 
+     size = uefi_vars_siglist_blob_size(&siglist);
+-    data = g_malloc(size);
+-    uefi_vars_siglist_blob_generate(&siglist, data, size);
++    if (size > 0) {
++        data = g_malloc(size);
++        uefi_vars_siglist_blob_generate(&siglist, data, size);
++    } else {
++        data = NULL;
++    }
+ 
+     g_free(new_var->data);
+     new_var->data = data;
+     new_var->data_size = size;
++    if (uefi_time_compare(&old_var->time, &new_var->time) > 0) {
++        new_var->time = old_var->time;
++    }
+ 
+     uefi_vars_siglist_free(&siglist);
+ }
+@@ -543,7 +550,7 @@
+             }
+             if (old_var && new_var) {
+                 if ((va->attributes & EFI_VARIABLE_APPEND_WRITE) == 0 &&
+-                    uefi_time_compare(&old_var->time, &new_var->time) > 0) {
++                    uefi_time_compare(&old_var->time, &new_var->time) >= 0) {
+                     trace_uefi_vars_security_violation("time check failed");
+                     mvar->status = EFI_SECURITY_VIOLATION;
+                     goto rollback;
+--- a/include/hw/uefi/var-service.h
++++ b/include/hw/uefi/var-service.h
+@@ -20,6 +20,7 @@
+ 
+ typedef struct uefi_vars_cert uefi_vars_cert;
+ typedef struct uefi_vars_hash uefi_vars_hash;
++typedef struct uefi_vars_raw_siglist uefi_vars_raw_siglist;
+ typedef struct uefi_vars_siglist uefi_vars_siglist;
+ 
+ struct uefi_variable {
+@@ -96,9 +97,16 @@
+     uint8_t                       data[];
+ };
+ 
++struct uefi_vars_raw_siglist {
++    QTAILQ_ENTRY(uefi_vars_raw_siglist) next;
++    uint64_t                            size;
++    uint8_t                             data[];
++};
++
+ struct uefi_vars_siglist {
+-    QTAILQ_HEAD(, uefi_vars_cert)  x509;
+-    QTAILQ_HEAD(, uefi_vars_hash)  sha256;
++    QTAILQ_HEAD(, uefi_vars_cert)        x509;
++    QTAILQ_HEAD(, uefi_vars_hash)        sha256;
++    QTAILQ_HEAD(, uefi_vars_raw_siglist) raw;
+ };
+ 
+ /* vars-service-guid.c */
+--- a/target/arm/hvf/hvf.c
++++ b/target/arm/hvf/hvf.c
+@@ -2468,6 +2468,7 @@
+         bool iswrite = FIELD_EX32(syndrome, DABORT_ISS, WNR);
+         bool s1ptw = FIELD_EX32(syndrome, DABORT_ISS, S1PTW);
+         bool sse = FIELD_EX32(syndrome, DABORT_ISS, SSE);
++        bool sf = FIELD_EX32(syndrome, DABORT_ISS, SF);
+         uint32_t sas = FIELD_EX32(syndrome, DABORT_ISS, SAS);
+         uint32_t len = 1 << sas;
+         uint32_t srt = FIELD_EX32(syndrome, DABORT_ISS, SRT);
+@@ -2548,6 +2549,44 @@
+              * Inject the exception into the guest.
+              */
+             assert(!s1ptw);
++
++            if (likely(isv)) {
++                bool handled = false;
++                {
++                    hwaddr xlat;
++                    hwaddr l = len;
++                    MemoryRegion *mr;
++
++                    RCU_READ_LOCK_GUARD();
++                    mr = flatview_translate(address_space_to_flatview(as), ipa,
++                                            &xlat, &l, false,
++                                            MEMTXATTRS_UNSPECIFIED);
++                    if (likely(l == len &&
++                               !memory_access_is_direct(mr, false,
++                                                        MEMTXATTRS_UNSPECIFIED) &&
++                               memory_access_size(mr, len, xlat) == (int)len)) {
++                        bool release_lock = prepare_mmio_access(mr);
++                        memory_region_dispatch_read(mr, xlat, &val,
++                                                    size_memop(len),
++                                                    MEMTXATTRS_UNSPECIFIED);
++                        if (release_lock) {
++                            bql_unlock();
++                        }
++                        handled = true;
++                    }
++                }
++                if (likely(handled)) {
++                    if (sse) {
++                        val = sextract64(val, 0, len * 8);
++                        if (!sf) {
++                            val = (uint32_t)val;
++                        }
++                    }
++                    hvf_set_reg(cpu, srt, val);
++                    advance_pc = true;
++                    break;
++                }
++            }
+         }
+ 
+         /*
+@@ -2602,6 +2641,9 @@
+             address_space_read(as, ipa, MEMTXATTRS_UNSPECIFIED, &val, len);
+             if (sse) {
+                 val = sextract64(val, 0, len * 8);
++                if (!sf) {
++                    val = (uint32_t)val;
++                }
+             }
+             hvf_set_reg(cpu, srt, val);
+         }

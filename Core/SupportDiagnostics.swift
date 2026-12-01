@@ -16,6 +16,7 @@ public struct DiagnosticHostFacts: Encodable, Sendable {
   public let memoryMiB: UInt64?
   public let osVersion: Version?
   public let virtualizationSupported: Bool?
+  public let supportsNestedVirtualization: Bool
   public let virtualizationEntitled: Bool?
 
   public init(
@@ -35,6 +36,7 @@ public struct DiagnosticHostFacts: Encodable, Sendable {
       ? Version(
         major: osVersion.majorVersion, minor: osVersion.minorVersion,
         patch: osVersion.patchVersion) : nil
+    supportsNestedVirtualization = resources.supportsNestedVirtualization
     self.virtualizationSupported = virtualizationSupported
     self.virtualizationEntitled = virtualizationEntitled
   }
@@ -43,7 +45,7 @@ public struct DiagnosticHostFacts: Encodable, Sendable {
   fileprivate var inspectionResources: HostResources {
     HostResources(
       cpuCount: cpuCount ?? 0, memoryBytes: (memoryMiB ?? 0) * 1_048_576,
-      architecture: architecture)
+      architecture: architecture, supportsNestedVirtualization: supportsNestedVirtualization)
   }
 }
 

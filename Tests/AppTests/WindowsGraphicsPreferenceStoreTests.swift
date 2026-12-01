@@ -50,7 +50,8 @@ import Testing
     #expect(initial.settings == WindowsGraphicsSettings() && !initial.isRemembered)
     #expect(initial.issue == nil && !initial.canReset && memory.writes == 0)
     let choice = WindowsGraphicsSettings(
-      mode: .accelerated, initialWidth: 2560, initialHeight: 1440, refreshRate: .hz120)
+      mode: .accelerated, initialWidth: 2560, initialHeight: 1440, refreshRate: .hz120,
+      gpuMemory: .eightGiB)
     let saved = try store.remember(choice, from: initial)
     #expect(saved.settings == choice && saved.isRemembered && saved.issue == nil)
     let reopened = WindowsGraphicsPreferenceStore(preferences: memory)
@@ -62,12 +63,33 @@ import Testing
     #expect(
       Set(fields.keys) == [
         "configurationURL", "vmID", "mode", "initialWidth", "initialHeight", "refreshRate",
+        "gpuMemory",
       ])
     #expect(fields["configurationURL"] as? String == location.absoluteString)
+    #expect(fields["gpuMemory"] as? String == "8G")
     let basic = try reopened.remember(
       WindowsGraphicsSettings(mode: .basic, initialWidth: -1, refreshRate: .hz120), from: restored)
     #expect(basic.settings == WindowsGraphicsSettings() && basic.isRemembered)
     #expect(try entries(memory).count == 1)
+  }
+
+  @Test func legacyPreferencesLoadWithFourGiBAndArePreservedWhenSavingTheNewChoice() throws {
+    let suite = "macOpenVM.graphics-test.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let legacyKey = "macOpenVM.windowsGraphics.v1"
+    let legacy = try document([record()])
+    defaults.set(legacy, forKey: legacyKey)
+    let store = WindowsGraphicsPreferenceStore(
+      preferences: DefaultWindowsGraphicsPreferences(defaults: defaults))
+    let prior = try store.load(at: location, vmID: vmID)
+    #expect(prior.isRemembered && prior.settings.mode == .accelerated)
+    #expect(prior.settings.gpuMemory == .fourGiB)
+    var choice = prior.settings
+    choice.gpuMemory = .twoGiB
+    _ = try store.remember(choice, from: prior)
+    #expect(try store.load(at: location, vmID: vmID).settings == choice)
+    #expect(defaults.data(forKey: legacyKey) == legacy)
   }
 
   @Test func exactURLAndUUIDBindingsNeverInheritOneAnothersChoices() throws {
@@ -110,7 +132,7 @@ import Testing
   @Test(arguments: [
     "broken", "future", "duplicate", "unknown-document-key", "unknown-record-key", "mode", "rate",
     "fraction", "overflow", "geometry", "basic-noncanonical", "remote", "relative", "oversized",
-    "too-many",
+    "too-many", "gpu-memory", "gpu-memory-null", "basic-gpu-memory",
   ])
   func invalidDocumentsFallBackAndArePreservedUntilExplicitReset(kind: String) throws {
     let memory = MemoryWindowsGraphicsPreferences()
@@ -265,6 +287,11 @@ import Testing
     case "unknown-record-key": value["executable"] = "/not/an/admitted/runtime"
     case "mode": value["mode"] = "automatic"
     case "rate": value["refreshRate"] = "hz240"
+    case "gpu-memory": value["gpuMemory"] = "16G"
+    case "gpu-memory-null": value["gpuMemory"] = NSNull()
+    case "basic-gpu-memory":
+      value["mode"] = "basic"
+      value["gpuMemory"] = "2G"
     case "fraction": value["initialWidth"] = 1920.5
     case "overflow": value["initialWidth"] = 1.0e100
     case "geometry":

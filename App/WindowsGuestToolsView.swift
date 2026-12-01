@@ -59,8 +59,7 @@ struct WindowsGuestToolsButton: View {
                 action: session.chooseSupportMedia
               ).vmGlassControl(prominent: true).disabled(!session.canPrepareGuestTools)
               if session.guestToolsDiscIsSelected {
-                Label(
-                  "Ready. Start Windows to open the installer.", systemImage: "checkmark.circle")
+                Label("Guest Tools disc attached", systemImage: "checkmark.circle")
                 Button("Start Windows") {
                   if session.startForGuestTools() { dismiss() }
                 }.disabled(!session.canRequestStart)

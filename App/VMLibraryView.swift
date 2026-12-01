@@ -2,45 +2,94 @@
 import BackendAPI
 import SwiftUI
 
-/// The home screen observes the saved list directly; showing it never selects or starts a VM.
-struct SavedVMLibrarySummary: View {
+/// Primary navigation for the stopped workspace. Opening a row uses the
+/// same identity and readiness checks as the library sheet.
+struct VMLibrarySidebar<Actions: View>: View {
+  @ObservedObject var session: DesktopSession
   @ObservedObject var library: VMLibrary
-  let canOpen: Bool
-  let open: () -> Void
+  @ViewBuilder let actions: () -> Actions
 
   var body: some View {
-    if !library.entries.isEmpty || library.errorMessage != nil {
-      VMContentCard {
-        HStack(spacing: 16) {
-          VStack(alignment: .leading, spacing: 4) {
-            Text("Saved virtual machines").font(.headline).accessibilityAddTraits(.isHeader)
-            Text(summary).font(.caption).vmSupportingText()
-          }
-          Spacer(minLength: 0)
-          Button("Browse Library", systemImage: "square.stack", action: open)
-            .vmGlassControl().disabled(!canOpen)
-            .help("Choose a saved VM without starting it")
-        }
+    let entries = library.matching(.windows11) + library.matching(.linux)
+    VStack(alignment: .leading, spacing: 0) {
+      VStack(alignment: .leading, spacing: 12) {
+        Text("Virtual machines").font(.headline).accessibilityAddTraits(.isHeader)
+        actions()
         if !library.entries.isEmpty {
-          Text(preview).font(.callout).vmSupportingText().lineLimit(2)
-        }
-        if let error = library.errorMessage {
-          Label(error, systemImage: "exclamationmark.triangle")
-            .font(.callout).fixedSize(horizontal: false, vertical: true)
+          HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            TextField("Search VMs", text: $library.query)
+              .textFieldStyle(.plain)
+              .onSubmit {}  // Return in search should never start the selected VM.
+            if !library.query.isEmpty {
+              Button("Clear search", systemImage: "xmark.circle.fill") { library.query = "" }
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
+            }
+          }
+          .padding(8)
+          .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
         }
       }
+      .padding(16)
+
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 4) {
+          ForEach(entries) { entry in
+            row(entry)
+          }
+          if entries.isEmpty && library.errorMessage == nil {
+            Text(library.entries.isEmpty ? "No saved VMs" : "No matching VMs")
+              .font(.callout).vmSupportingText().padding(.horizontal, 8)
+          }
+          if let error = library.errorMessage {
+            Label(error, systemImage: "exclamationmark.triangle")
+              .font(.caption).fixedSize(horizontal: false, vertical: true)
+            Button("Reload Library", action: library.reload)
+              .disabled(session.isBusy)
+          }
+        }
+        .padding(.horizontal, 8)
+      }
     }
+    .frame(width: 242)
+    .frame(maxHeight: .infinity, alignment: .top)
+    .background(Color(nsColor: .underPageBackgroundColor))
   }
 
-  private var summary: String {
-    if library.entries.isEmpty { return "Saved list unavailable" }
-    return library.entries.count == 1 ? "1 saved VM" : "\(library.entries.count) saved VMs"
-  }
-
-  private var preview: String {
-    let names = library.entries.prefix(3).map(\.name).joined(separator: " · ")
-    let remaining = library.entries.count - 3
-    return remaining > 0 ? "\(names) · \(remaining) more" : names
+  private func row(_ entry: VMLibraryEntry) -> some View {
+    let selected =
+      entry.configurationURL == session.selectedConfigurationURL
+      && entry.vmID == session.configuration?.id
+    return Button {
+      session.selectWorkspaceVM(entry)
+    } label: {
+      HStack(spacing: 9) {
+        Image(systemName: entry.guest == .windows11 ? "rectangle.split.2x2.fill" : "terminal.fill")
+          .foregroundStyle(Color.accentColor).frame(width: 22).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(entry.name).font(.callout.weight(.semibold)).lineLimit(1)
+          Text(entry.guest == .windows11 ? "Windows 11 ARM64" : "Linux ARM64")
+            .font(.caption).vmSupportingText().lineLimit(1)
+        }
+        Spacer(minLength: 0)
+        if selected {
+          Image(systemName: "checkmark").font(.caption.weight(.semibold))
+            .foregroundStyle(Color.accentColor).accessibilityHidden(true)
+        }
+      }
+      .padding(.vertical, 8).padding(.horizontal, 8)
+      .background(
+        selected ? Color.accentColor.opacity(0.16) : .clear,
+        in: RoundedRectangle(cornerRadius: 8)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(!session.canSelectWorkspaceVM)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityLabel(entry.name)
+    .accessibilityValue(entry.guest == .windows11 ? "Windows 11 ARM64" : "Linux ARM64")
+    .help(entry.configurationURL.deletingLastPathComponent().path)
   }
 }
 
@@ -64,15 +113,10 @@ struct VMLibraryView: View {
             .vmGlassControl().keyboardShortcut(.cancelAction)
         }
         HStack(spacing: 12) {
-          Menu {
-            Button("Windows VM…") { session.requestLibraryNavigation(.newWindows) }
-              .accessibilityLabel("Create a Windows 11 ARM64 VM")
-            Button("Linux VM…") { session.requestLibraryNavigation(.newLinux) }
-              .accessibilityLabel("Create an ARM64 Linux VM")
-          } label: {
-            Label("New VM", systemImage: "plus")
+          Button("New VM…", systemImage: "plus") {
+            session.requestLibraryNavigation(.newVM)
           }
-          .menuStyle(.button).vmGlassControl().fixedSize()
+          .vmGlassControl(prominent: true)
           Button("Open VM…", systemImage: "folder") {
             session.requestLibraryNavigation(.open)
           }
@@ -131,8 +175,6 @@ struct VMLibraryView: View {
         )
       } else if session.isBusy {
         Text("Close the library to return to the current VM or wait for its operation to finish.")
-      } else {
-        Text("Open a VM, then choose Start. Settings and library options are in Actions.")
       }
     }
     .font(.caption).vmSupportingText()

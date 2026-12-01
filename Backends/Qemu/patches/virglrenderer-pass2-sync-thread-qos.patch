@@ -1,0 +1,23 @@
+--- a/src/proxy/proxy_context.c
++++ b/src/proxy/proxy_context.c
+@@ -7,6 +7,9 @@
+ 
+ #include <fcntl.h>
+ #include <poll.h>
++#ifdef __APPLE__
++#include <pthread/qos.h>
++#endif
+ #include <sys/mman.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+@@ -188,6 +191,10 @@
+ 
+    assert(proxy_renderer.flags & VIRGL_RENDERER_ASYNC_FENCE_CB);
+ 
++#ifdef __APPLE__
++   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
++
+    while (!ctx->sync_thread.stop) {
+       const int ret = poll(poll_fds, ARRAY_SIZE(poll_fds), -1);
+       if (ret <= 0) {

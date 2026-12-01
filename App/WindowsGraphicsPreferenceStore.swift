@@ -2,6 +2,7 @@
 import BackendAPI
 import CryptoKit
 import Foundation
+import Qemu
 
 enum WindowsGraphicsPreferencesValue: Equatable, Sendable {
   case missing
@@ -15,11 +16,14 @@ enum WindowsGraphicsPreferencesValue: Equatable, Sendable {
 }
 
 @MainActor struct DefaultWindowsGraphicsPreferences: WindowsGraphicsPreferences {
-  static let key = "macOpenVM.windowsGraphics.v1"
+  // Read the previous build's choices until this build saves its own document.
+  static let key = "macOpenVM.windowsGraphics.v2"
+  private static let legacyKey = "macOpenVM.windowsGraphics.v1"
   let defaults: UserDefaults
   init(defaults: UserDefaults = .standard) { self.defaults = defaults }
   func read() throws -> WindowsGraphicsPreferencesValue {
-    guard let value = defaults.object(forKey: Self.key) else { return .missing }
+    guard let value = defaults.object(forKey: Self.key) ?? defaults.object(forKey: Self.legacyKey)
+    else { return .missing }
     guard let data = value as? Data else { return .invalidType }
     return .data(data)
   }
@@ -272,12 +276,13 @@ struct WindowsGraphicsPreferenceSnapshot: Equatable, Sendable {
     let initialWidth: Int
     let initialHeight: Int
     let refreshRate: String
+    let gpuMemory: ReviewedQemuAcceleratedDisplay.HostWindow?
     var identity: WindowsGraphicsPreferenceIdentity {
       // Every decoded record is validated before identity is used in a lookup.
       WindowsGraphicsPreferenceIdentity(configurationURL: configurationURL, vmID: vmID)
     }
     enum CodingKeys: String, CodingKey, CaseIterable {
-      case configurationURL, vmID, mode, initialWidth, initialHeight, refreshRate
+      case configurationURL, vmID, mode, initialWidth, initialHeight, refreshRate, gpuMemory
     }
     init(identity: WindowsGraphicsPreferenceIdentity, settings: WindowsGraphicsSettings) {
       configurationURL = identity.configurationURL
@@ -286,10 +291,14 @@ struct WindowsGraphicsPreferenceSnapshot: Equatable, Sendable {
       initialWidth = settings.initialWidth
       initialHeight = settings.initialHeight
       refreshRate = settings.refreshRate == .hz60 ? "hz60" : "hz120"
+      gpuMemory =
+        settings.gpuMemory == WindowsGraphicsSettings.defaultGPUMemory
+        ? nil : settings.gpuMemory
     }
     init(from decoder: any Decoder) throws {
       try WindowsGraphicsPreferenceStore.requireKeys(
-        decoder, expected: CodingKeys.allCases.map(\.rawValue))
+        decoder, expected: CodingKeys.allCases.filter { $0 != .gpuMemory }.map(\.rawValue),
+        optional: [CodingKeys.gpuMemory.rawValue])
       let values = try decoder.container(keyedBy: CodingKeys.self)
       configurationURL = try values.decode(String.self, forKey: .configurationURL)
       vmID = try values.decode(UUID.self, forKey: .vmID)
@@ -297,6 +306,10 @@ struct WindowsGraphicsPreferenceSnapshot: Equatable, Sendable {
       initialWidth = try values.decode(Int.self, forKey: .initialWidth)
       initialHeight = try values.decode(Int.self, forKey: .initialHeight)
       refreshRate = try values.decode(String.self, forKey: .refreshRate)
+      gpuMemory =
+        values.contains(.gpuMemory)
+        ? try values.decode(ReviewedQemuAcceleratedDisplay.HostWindow.self, forKey: .gpuMemory)
+        : nil
     }
     func settings() throws -> WindowsGraphicsSettings {
       guard mode == "basic" || mode == "accelerated",
@@ -305,7 +318,8 @@ struct WindowsGraphicsPreferenceSnapshot: Equatable, Sendable {
       let result = WindowsGraphicsSettings(
         mode: mode == "basic" ? .basic : .accelerated,
         initialWidth: initialWidth, initialHeight: initialHeight,
-        refreshRate: refreshRate == "hz60" ? .hz60 : .hz120)
+        refreshRate: refreshRate == "hz60" ? .hz60 : .hz120,
+        gpuMemory: gpuMemory ?? WindowsGraphicsSettings.defaultGPUMemory)
       let canonical = try result.validatedPreference()
       guard canonical == result else { throw WindowsGraphicsPreferenceIssue.invalidData }
       return canonical
@@ -326,9 +340,13 @@ struct WindowsGraphicsPreferenceSnapshot: Equatable, Sendable {
     init?(intValue: Int) { return nil }
   }
 
-  nonisolated private static func requireKeys(_ decoder: any Decoder, expected: [String]) throws {
+  nonisolated private static func requireKeys(
+    _ decoder: any Decoder, expected: [String], optional: [String] = []
+  ) throws {
     let values = try decoder.container(keyedBy: AnyKey.self)
-    guard Set(values.allKeys.map(\.stringValue)) == Set(expected) else {
+    let actual = Set(values.allKeys.map(\.stringValue))
+    let required = Set(expected)
+    guard required.isSubset(of: actual), actual.isSubset(of: required.union(optional)) else {
       throw WindowsGraphicsPreferenceIssue.invalidData
     }
   }

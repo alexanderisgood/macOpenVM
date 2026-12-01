@@ -1,0 +1,187 @@
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -566,6 +566,8 @@
+ 
+   bool
+   PreBlit() {
++    if (!allocator_ || FAILED(recording_status_) || encoder_count != std::numeric_limits<size_t>::max())
++      return false;
+     if (!allocator_->encoder_current || allocator_->encoder_current->type != EncoderType::Blit) {
+       allocator_->InvalidateCurrentPass();
+       auto render = allocator_->AllocatePass<BlitEncoderData>();
+@@ -595,13 +597,81 @@
+     cmd_cp.copy_length = ByteCount;
+   };
+ 
++#ifdef DXMT_NATIVE
++  static WMTSize MipExtent(const Texture &texture, UINT level) {
++    return {std::max(1u, texture.width() >> level), std::max(1u, texture.height() >> level),
++            std::max(1u, texture.depth() >> level)};
++  }
++
++  HRESULT CopyTextureSubresource(
++      Texture *dst, UINT dstSubresource, WMTOrigin destination, Texture *src, UINT srcSubresource,
++      const D3D12_BOX *sourceBox
++  ) {
++    if (!src || !dst || (src == dst && srcSubresource == dstSubresource))
++      return E_INVALIDARG;
++    if (src->sampleCount() != dst->sampleCount() || ORIGINAL_FORMAT(src->pixelFormat()) != ORIGINAL_FORMAT(dst->pixelFormat()) ||
++        getPlanarCount(src->pixelFormat()) != 1 || getPlanarCount(dst->pixelFormat()) != 1)
++      return E_NOTIMPL;
++    const UINT srcLevels = src->miplevelCount(), dstLevels = dst->miplevelCount();
++    if (!srcLevels || srcLevels > 32 || !dstLevels || dstLevels > 32 ||
++        srcSubresource / srcLevels >= src->arrayLength() || dstSubresource / dstLevels >= dst->arrayLength())
++      return E_INVALIDARG;
++    const UINT srcLevel = srcSubresource % srcLevels, dstLevel = dstSubresource % dstLevels;
++    const auto srcExtent = MipExtent(*src, srcLevel), dstExtent = MipExtent(*dst, dstLevel);
++    WMTOrigin source{};
++    WMTSize size = srcExtent;
++    if (sourceBox) {
++      const auto &box = *sourceBox;
++      if (box.left > box.right || box.top > box.bottom || box.front > box.back ||
++          box.right > srcExtent.width || box.bottom > srcExtent.height || box.back > srcExtent.depth)
++        return E_INVALIDARG;
++      source = {box.left, box.top, box.front};
++      size = {box.right - box.left, box.bottom - box.top, box.back - box.front};
++    }
++    if (!size.width || !size.height || !size.depth)
++      return S_OK;
++    if (destination.x > dstExtent.width || size.width > dstExtent.width - destination.x ||
++        destination.y > dstExtent.height || size.height > dstExtent.height - destination.y ||
++        destination.z > dstExtent.depth || size.depth > dstExtent.depth - destination.z)
++      return E_INVALIDARG;
++    if (src->sampleCount() > 1 && (sourceBox || destination.x || destination.y || destination.z ||
++        size.width != dstExtent.width || size.height != dstExtent.height || size.depth != dstExtent.depth))
++      return E_INVALIDARG;
++    if (!PreBlit())
++      return E_FAIL;
++    auto &command = allocator_->EncodeBlitCommand<wmtcmd_blit_copy_from_texture_to_texture>();
++    command.type = WMTBlitCommandCopyFromTextureToTexture;
++    command.src = src->current()->texture();
++    command.src_level = srcLevel;
++    command.src_slice = srcSubresource / srcLevels;
++    command.src_origin = source;
++    command.src_size = size;
++    command.dst = dst->current()->texture();
++    command.dst_level = dstLevel;
++    command.dst_slice = dstSubresource / dstLevels;
++    command.dst_origin = destination;
++    return S_OK;
++  }
++#endif
++
+   void STDMETHODCALLTYPE
+   CopyTextureRegion(
+       const D3D12_TEXTURE_COPY_LOCATION *pDst, UINT DstX, UINT DstY, UINT DstZ, const D3D12_TEXTURE_COPY_LOCATION *pSrc,
+       const D3D12_BOX *pSrcBox
+   ) {
+-    if (!pDst || !pSrc)
+-      return;
++    if (!pDst || !pSrc || !pDst->pResource || !pSrc->pResource)
++      return;
++#ifdef DXMT_NATIVE
++    if (pDst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && pSrc->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX) {
++      if (SUCCEEDED(recording_status_) && encoder_count == std::numeric_limits<size_t>::max()) {
++        recording_status_ = CopyTextureSubresource(
++            static_cast<MTLD3D12Resource *>(pDst->pResource)->texture.ptr(), pDst->SubresourceIndex, {DstX, DstY, DstZ},
++            static_cast<MTLD3D12Resource *>(pSrc->pResource)->texture.ptr(), pSrc->SubresourceIndex, pSrcBox
++        );
++      }
++      return;
++    }
++#endif
+     if (!PreBlit())
+       return;
+ 
+@@ -694,7 +764,45 @@
+     }
+   };
+ 
+-  void STDMETHODCALLTYPE CopyResource(ID3D12Resource *pDstResource, ID3D12Resource *pSrcResource) { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE CopyResource(ID3D12Resource *pDstResource, ID3D12Resource *pSrcResource) {
++#ifdef DXMT_NATIVE
++    if (FAILED(recording_status_) || encoder_count != std::numeric_limits<size_t>::max())
++      return;
++    if (!pDstResource || !pSrcResource || pDstResource == pSrcResource) {
++      recording_status_ = E_INVALIDARG;
++      return;
++    }
++    auto *dst = static_cast<MTLD3D12Resource *>(pDstResource);
++    auto *src = static_cast<MTLD3D12Resource *>(pSrcResource);
++    if (dst->buffer && src->buffer && dst->buffer->length() == src->buffer->length()) {
++      CopyBufferRegion(dst, 0, src, 0, src->buffer->length());
++      return;
++    }
++    auto *target = dst->texture.ptr();
++    auto *source = src->texture.ptr();
++    if (!target || !source || pDstResource->GetDesc().Dimension != pSrcResource->GetDesc().Dimension ||
++        target->textureType() != source->textureType() || target->width() != source->width() ||
++        target->height() != source->height() ||
++        target->depth() != source->depth() || target->arrayLength() != source->arrayLength() ||
++        target->miplevelCount() != source->miplevelCount() || target->sampleCount() != source->sampleCount()) {
++      recording_status_ = E_INVALIDARG;
++      return;
++    }
++    if (getPlanarCount(source->pixelFormat()) != 1 || getPlanarCount(target->pixelFormat()) != 1 ||
++        ORIGINAL_FORMAT(target->pixelFormat()) != ORIGINAL_FORMAT(source->pixelFormat())) {
++      recording_status_ = E_NOTIMPL;
++      return;
++    }
++    if (!PreBlit())
++      return;
++    auto &command = allocator_->EncodeBlitCommand<wmtcmd_blit_copy_whole_texture>();
++    command.type = WMTBlitCommandCopyWholeTexture;
++    command.src = source->current()->texture();
++    command.dst = target->current()->texture();
++#else
++    IMPLEMENT_ME
++#endif
++  };
+ 
+   void STDMETHODCALLTYPE CopyTiles(
+       ID3D12Resource *tiled_resource, const D3D12_TILED_RESOURCE_COORDINATE *tile_region_start_coordinate,
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -874,6 +874,13 @@
+              destinationOrigin:MTLOriginMake(body->dst_origin.x, body->dst_origin.y, body->dst_origin.z)];
+       break;
+     }
++#ifdef DXMT_NATIVE
++    case WMTBlitCommandCopyWholeTexture: {
++      const struct wmtcmd_blit_copy_whole_texture *body = (const struct wmtcmd_blit_copy_whole_texture *)next;
++      [encoder copyFromTexture:(id<MTLTexture>)body->src toTexture:(id<MTLTexture>)body->dst];
++      break;
++    }
++#endif
+     case WMTBlitCommandGenerateMipmaps: {
+       struct wmtcmd_blit_generate_mipmaps *body = (struct wmtcmd_blit_generate_mipmaps *)next;
+       [encoder generateMipmapsForTexture:(id<MTLTexture>)body->texture];
+--- a/src/winemetal/winemetal.h
++++ b/src/winemetal/winemetal.h
+@@ -903,6 +903,9 @@
+   WMTBlitCommandFillBuffer,
+   WMTBlitCommandResolveCounters,
+   WMTBlitCommandCopyFromBufferToTextureWithBlitOption,
++#ifdef DXMT_NATIVE
++  WMTBlitCommandCopyWholeTexture,
++#endif
+ };
+ 
+ enum WMTBlitOption : uint16_t {
+@@ -980,6 +983,16 @@
+   uint32_t dst_level;
+   struct WMTOrigin dst_origin;
+ };
++
++#ifdef DXMT_NATIVE
++struct wmtcmd_blit_copy_whole_texture {
++  enum WMTBlitCommandType type;
++  uint16_t reserved[3];
++  struct WMTMemoryPointer next;
++  obj_handle_t src;
++  obj_handle_t dst;
++};
++#endif
+ 
+ struct wmtcmd_blit_copy_from_texture_to_buffer {
+   enum WMTBlitCommandType type;

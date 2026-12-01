@@ -1,0 +1,164 @@
+--- a/ui/egl-headless.c
++++ b/ui/egl-headless.c
+@@ -26,7 +26,7 @@
+     MVOSharedFrameServer *shared_frame;
+     void *metal_texture;
+     uint32_t metal_x, metal_y;
+-    uint32_t metal_width, metal_height;
++    uint32_t metal_width, metal_height, metal_format;
+     bool metal_damage_readback, metal_full_readback, metal_raster_stale;
+     unsigned metal_geometry_reports, metal_copy_failures, metal_timing_reports;
+     uint64_t metal_copy_count, metal_copy_ns;
+@@ -120,17 +120,20 @@
+         edpy->metal_full_readback = true;
+         edpy->metal_x = x;
+         edpy->metal_y = y;
+-        if (edpy->metal_width != w || edpy->metal_height != h) {
++        uint32_t format = mvo_metal_format(edpy->metal_texture);
++        if (edpy->metal_width != w || edpy->metal_height != h ||
++            edpy->metal_format != format) {
+             edpy->metal_width = w;
+             edpy->metal_height = h;
++            edpy->metal_format = format;
+             edpy->metal_copy_count = edpy->metal_copy_ns = 0;
+             edpy->metal_partial_count = edpy->metal_copy_pixels = 0;
+             if (edpy->metal_geometry_reports++ < 32) {
+                 error_report("macOpenVM Metal scanout: frame=%ux%u backing=%ux%u origin=%u,%u surface=%dx%d format=%u",
+                              w, h, backing_width, backing_height, x, y,
+                              edpy->ds ? surface_width(edpy->ds) : 0,
+                              edpy->ds ? surface_height(edpy->ds) : 0,
+-                             mvo_metal_format(edpy->metal_texture));
++                             format);
+             }
+         }
+         egl_fb_destroy(&edpy->guest_fb);
+--- a/ui/mvo-metal-readback.m
++++ b/ui/mvo-metal-readback.m
+@@ -21,7 +21,8 @@
+         (t.pixelFormat == MTLPixelFormatBGRA8Unorm ||
+          t.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB ||
+          t.pixelFormat == MTLPixelFormatRGBA8Unorm ||
+-         t.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB);
++         t.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB ||
++         t.pixelFormat == MTLPixelFormatRGB10A2Unorm);
+ }
+ 
+ bool mvo_metal_can_publish(void *texture)
+@@ -29,7 +30,8 @@
+     id<MTLTexture> t = (id<MTLTexture>)texture;
+     return mvo_metal_can_read(texture) &&
+         (t.pixelFormat == MTLPixelFormatBGRA8Unorm ||
+-         t.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB);
++         t.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB ||
++         t.pixelFormat == MTLPixelFormatRGB10A2Unorm);
+ }
+ 
+ void *mvo_metal_import_output(void *texture, void *bytes, size_t length)
+@@ -116,7 +118,12 @@
+         return false;
+     }
+     src += offset + (uint64_t)y * row + row_offset;
+-    if (row_bytes == stride && row_bytes == row) {
++    if (source.pixelFormat == MTLPixelFormatRGB10A2Unorm) {
++        for (uint32_t line = 0; line < height; ++line) {
++            mvo_rgb10a2_to_bgra_row(dst + (uint64_t)line * stride,
++                                   src + (uint64_t)line * row, width);
++        }
++    } else if (row_bytes == stride && row_bytes == row) {
+         memcpy(dst, src, (uint64_t)stride * height);
+     } else {
+         for (uint32_t line = 0; line < height; ++line) {
+@@ -150,6 +157,12 @@
+         if (mvo_metal_copy_shared(source, target, stride, width, height, x, y)) {
+             return true;
+         }
++        if (source.pixelFormat == MTLPixelFormatRGB10A2Unorm) {
++            if (target.storageMode != MTLStorageModeShared) {
++                return false;
++            }
++            return mvo_metal_copy(source, target.contents, stride, width, height, x, y);
++        }
+         if (queue.device != source.device) {
+             [queue release];
+             queue = [source.device newCommandQueue];
+@@ -196,6 +209,11 @@
+                 uint8_t *p = target + (uint64_t)row * stride;
+                 mvo_rgba_to_bgra_row(p, width);
+             }
++        } else if (t.pixelFormat == MTLPixelFormatRGB10A2Unorm) {
++            for (uint32_t row = 0; row < height; row++) {
++                uint8_t *p = target + (uint64_t)row * stride;
++                mvo_rgb10a2_to_bgra_row(p, p, width);
++            }
+         }
+         return true;
+     }
+--- a/ui/mvo-metal-swizzle.h
++++ b/ui/mvo-metal-swizzle.h
+@@ -2,6 +2,7 @@
+ #ifndef MVO_METAL_SWIZZLE_H
+ #define MVO_METAL_SWIZZLE_H
+ #include <stdint.h>
++#include <string.h>
+ #if defined(__aarch64__) && defined(__ARM_NEON)
+ #include <arm_neon.h>
+ #endif
+@@ -24,4 +25,58 @@
+         pixels += 4;
+     }
+ }
++
++static inline uint8_t mvo_unorm10_to_unorm8(uint32_t component)
++{
++    return (component * 255u + 511u) / 1023u;
++}
++
++#if defined(__aarch64__) && defined(__ARM_NEON)
++static inline uint8x8_t mvo_unorm10x8_to_unorm8(uint16x8_t component)
++{
++    /* Adjust the rounding boundaries for the exact 255/1023 scale. */
++    uint16x8_t correction = vshrq_n_u16(
++        vmlaq_n_u16(vdupq_n_u16(1020u), component, 3u), 10);
++    return vmovn_u16(vrshrq_n_u16(vsubq_u16(component, correction), 2));
++}
+ #endif
++
++/* Convert RGB10A2 SDR samples to the BGRA8 transport. In-place rows also
++ * support textures that do not expose a directly readable linear buffer. */
++static inline void mvo_rgb10a2_to_bgra_row(uint8_t *output,
++                                           const uint8_t *input,
++                                           uint32_t width)
++{
++    uint32_t remaining = width;
++#if defined(__aarch64__) && defined(__ARM_NEON)
++    const uint16x8_t mask = vdupq_n_u16(1023u);
++    while (remaining >= 8) {
++        uint16x8_t first = vreinterpretq_u16_u8(vld1q_u8(input));
++        uint16x8_t second = vreinterpretq_u16_u8(vld1q_u8(input + 16));
++        uint16x8_t low = vuzp1q_u16(first, second);
++        uint16x8_t high = vuzp2q_u16(first, second);
++        uint16x8_t green = vorrq_u16(vshrq_n_u16(low, 10), vshlq_n_u16(high, 6));
++        uint8x8x4_t bgra = {{
++            mvo_unorm10x8_to_unorm8(vandq_u16(vshrq_n_u16(high, 4), mask)),
++            mvo_unorm10x8_to_unorm8(vandq_u16(green, mask)),
++            mvo_unorm10x8_to_unorm8(vandq_u16(low, mask)),
++            vmovn_u16(vmulq_n_u16(vshrq_n_u16(high, 14), 85u)),
++        }};
++        vst4_u8(output, bgra);
++        input += 32;
++        output += 32;
++        remaining -= 8;
++    }
++#endif
++    while (remaining--) {
++        uint32_t packed;
++        memcpy(&packed, input, sizeof(packed));
++        output[0] = mvo_unorm10_to_unorm8((packed >> 20) & 1023u);
++        output[1] = mvo_unorm10_to_unorm8((packed >> 10) & 1023u);
++        output[2] = mvo_unorm10_to_unorm8(packed & 1023u);
++        output[3] = (packed >> 30) * 85u;
++        input += 4;
++        output += 4;
++    }
++}
++#endif

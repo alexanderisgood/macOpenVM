@@ -1,0 +1,717 @@
+--- a/include/hw/virtio/virtio-gpu.h
++++ b/include/hw/virtio/virtio-gpu.h
+@@ -214,12 +214,15 @@
+     bool reset_finished;
+ 
+     QTAILQ_HEAD(, virtio_gpu_simple_resource) reslist;
++    GHashTable *res_table;
+     QTAILQ_HEAD(, virtio_gpu_ctrl_command) cmdq;
+     QTAILQ_HEAD(, virtio_gpu_ctrl_command) fenceq;
+ 
+     uint64_t hostmem;
+ 
+     bool processing_cmdq;
++    uint32_t ctrl_notify_depth;
++    bool ctrl_notify_pending;
+ 
+     uint32_t inflight;
+ #ifdef __APPLE__
+@@ -358,7 +361,41 @@
+ /* virtio-gpu.c */
+ struct virtio_gpu_simple_resource *
+ virtio_gpu_find_resource(VirtIOGPU *g, uint32_t resource_id);
++
++static inline void
++virtio_gpu_add_resource(VirtIOGPU *g, struct virtio_gpu_simple_resource *res)
++{
++    QTAILQ_INSERT_HEAD(&g->reslist, res, next);
++    if (likely(g->res_table)) {
++        g_hash_table_insert(g->res_table,
++                            GUINT_TO_POINTER(res->resource_id), res);
++    }
++}
+ 
++static inline void
++virtio_gpu_remove_resource(VirtIOGPU *g, struct virtio_gpu_simple_resource *res)
++{
++    QTAILQ_REMOVE(&g->reslist, res, next);
++    if (likely(g->res_table)) {
++        g_hash_table_remove(g->res_table, GUINT_TO_POINTER(res->resource_id));
++    }
++}
++
++void virtio_gpu_ctrl_notify_flush(VirtIOGPU *g);
++
++static inline void virtio_gpu_ctrl_notify_begin(VirtIOGPU *g)
++{
++    g->ctrl_notify_depth++;
++}
++
++static inline void virtio_gpu_ctrl_notify_end(VirtIOGPU *g)
++{
++    g->ctrl_notify_depth--;
++    if (g->ctrl_notify_depth == 0 && g->ctrl_notify_pending) {
++        virtio_gpu_ctrl_notify_flush(g);
++    }
++}
++
+ void virtio_gpu_ctrl_response(VirtIOGPU *g,
+                               struct virtio_gpu_ctrl_command *cmd,
+                               struct virtio_gpu_ctrl_hdr *resp,
+--- a/hw/display/virtio-gpu.c
++++ b/hw/display/virtio-gpu.c
+@@ -116,6 +116,10 @@
+ struct virtio_gpu_simple_resource *
+ virtio_gpu_find_resource(VirtIOGPU *g, uint32_t resource_id)
+ {
++    if (likely(g->res_table)) {
++        return g_hash_table_lookup(g->res_table,
++                                   GUINT_TO_POINTER(resource_id));
++    }
+     struct virtio_gpu_simple_resource *res;
+ 
+     QTAILQ_FOREACH(res, &g->reslist, next) {
+@@ -160,6 +164,14 @@
+ #ifdef __APPLE__
+ #include "mvo-gpu-timing.h"
+ #endif
++
++void virtio_gpu_ctrl_notify_flush(VirtIOGPU *g)
++{
++    if (g->ctrl_notify_pending) {
++        g->ctrl_notify_pending = false;
++        virtio_notify(VIRTIO_DEVICE(g), g->ctrl_vq);
++    }
++}
+ 
+ void virtio_gpu_ctrl_response(VirtIOGPU *g,
+                               struct virtio_gpu_ctrl_command *cmd,
+@@ -181,7 +193,11 @@
+                       __func__, s, resp_len);
+     }
+     virtqueue_push(cmd->vq, &cmd->elem, s);
+-    virtio_notify(VIRTIO_DEVICE(g), cmd->vq);
++    if (g->ctrl_notify_depth > 0 && cmd->vq == g->ctrl_vq) {
++        g->ctrl_notify_pending = true;
++    } else {
++        virtio_notify(VIRTIO_DEVICE(g), cmd->vq);
++    }
+ #ifdef __APPLE__
+     mvo_gpu_timing_replied(g, cmd);
+ #endif
+@@ -329,7 +345,7 @@
+         return;
+     }
+ 
+-    QTAILQ_INSERT_HEAD(&g->reslist, res, next);
++    virtio_gpu_add_resource(g, res);
+     g->hostmem += res->hostmem;
+ }
+ 
+@@ -391,7 +407,7 @@
+     }
+ 
+     virtio_gpu_init_udmabuf(res);
+-    QTAILQ_INSERT_HEAD(&g->reslist, res, next);
++    virtio_gpu_add_resource(g, res);
+ }
+ 
+ void virtio_gpu_disable_scanout(VirtIOGPU *g, int scanout_id)
+@@ -431,7 +447,7 @@
+ 
+     qemu_pixman_image_unref(res->image);
+     virtio_gpu_cleanup_mapping(g, res);
+-    QTAILQ_REMOVE(&g->reslist, res, next);
++    virtio_gpu_remove_resource(g, res);
+     g->hostmem -= res->hostmem;
+     g_free(res);
+ }
+@@ -1135,6 +1151,7 @@
+         return;
+     }
+     g->processing_cmdq = true;
++    virtio_gpu_ctrl_notify_begin(g);
+     while (!QTAILQ_EMPTY(&g->cmdq)) {
+         cmd = QTAILQ_FIRST(&g->cmdq);
+ 
+@@ -1168,6 +1185,7 @@
+             g_free(cmd);
+         }
+     }
++    virtio_gpu_ctrl_notify_end(g);
+     g->processing_cmdq = false;
+ }
+ 
+@@ -1175,6 +1193,7 @@
+ {
+     struct virtio_gpu_ctrl_command *cmd, *tmp;
+ 
++    virtio_gpu_ctrl_notify_begin(g);
+     QTAILQ_FOREACH_SAFE(cmd, &g->fenceq, next, tmp) {
+         trace_virtio_gpu_fence_resp(cmd->cmd_hdr.fence_id);
+         virtio_gpu_ctrl_response_nodata(g, cmd, VIRTIO_GPU_RESP_OK_NODATA);
+@@ -1185,14 +1204,17 @@
+             trace_virtio_gpu_dec_inflight_fences(g->inflight);
+         }
+     }
++    virtio_gpu_ctrl_notify_end(g);
+ }
+ 
+ static void virtio_gpu_handle_gl_flushed(VirtIOGPUBase *b)
+ {
+     VirtIOGPU *g = container_of(b, VirtIOGPU, parent_obj);
+ 
++    virtio_gpu_ctrl_notify_begin(g);
+     virtio_gpu_process_fenceq(g);
+     virtio_gpu_process_cmdq(g);
++    virtio_gpu_ctrl_notify_end(g);
+ }
+ 
+ static void virtio_gpu_handle_ctrl(VirtIODevice *vdev, VirtQueue *vq)
+@@ -1237,6 +1259,7 @@
+     if (!virtio_queue_ready(vq)) {
+         return;
+     }
++    bool notify = false;
+     for (;;) {
+         elem = virtqueue_pop(vq, sizeof(VirtQueueElement));
+         if (!elem) {
+@@ -1254,8 +1277,11 @@
+             update_cursor(g, &cursor_info);
+         }
+         virtqueue_push(vq, elem, 0);
+-        virtio_notify(vdev, vq);
++        notify = true;
+         g_free(elem);
++    }
++    if (notify) {
++        virtio_notify(vdev, vq);
+     }
+ }
+ 
+@@ -1378,7 +1404,7 @@
+         }
+     }
+ 
+-    QTAILQ_INSERT_HEAD(&g->reslist, res, next);
++    virtio_gpu_add_resource(g, res);
+     g->hostmem += res->hostmem;
+     return true;
+ }
+@@ -1679,6 +1705,7 @@
+     g->reset_bh = virtio_bh_io_new_guarded(qdev, virtio_gpu_reset_bh, g);
+     qemu_cond_init(&g->reset_cond);
+     QTAILQ_INIT(&g->reslist);
++    g->res_table = g_hash_table_new(g_direct_hash, g_direct_equal);
+     QTAILQ_INIT(&g->cmdq);
+     QTAILQ_INIT(&g->fenceq);
+ }
+@@ -1690,6 +1717,7 @@
+     g_clear_pointer(&g->ctrl_bh, qemu_bh_delete);
+     g_clear_pointer(&g->cursor_bh, qemu_bh_delete);
+     g_clear_pointer(&g->reset_bh, qemu_bh_delete);
++    g_clear_pointer(&g->res_table, g_hash_table_destroy);
+     qemu_cond_destroy(&g->reset_cond);
+     virtio_gpu_base_device_unrealize(qdev);
+ }
+@@ -1755,6 +1783,7 @@
+         g_free(cmd);
+     }
+ 
++    g->ctrl_notify_pending = false;
+     virtio_gpu_base_reset(VIRTIO_GPU_BASE(vdev));
+ }
+ 
+--- a/hw/display/virtio-gpu-virgl.c
++++ b/hw/display/virtio-gpu-virgl.c
+@@ -361,7 +361,7 @@
+     res->base.format = c2d.format;
+     res->base.resource_id = c2d.resource_id;
+     res->base.dmabuf_fd = -1;
+-    QTAILQ_INSERT_HEAD(&g->reslist, &res->base, next);
++    virtio_gpu_add_resource(g, &res->base);
+ 
+     args.handle = c2d.resource_id;
+     args.target = 2;
+@@ -409,7 +409,7 @@
+     res->base.format = c3d.format;
+     res->base.resource_id = c3d.resource_id;
+     res->base.dmabuf_fd = -1;
+-    QTAILQ_INSERT_HEAD(&g->reslist, &res->base, next);
++    virtio_gpu_add_resource(g, &res->base);
+ 
+     args.handle = c3d.resource_id;
+     args.target = c3d.target;
+@@ -452,7 +452,7 @@
+     }
+     virgl_renderer_resource_unref(res->base.resource_id);
+ 
+-    QTAILQ_REMOVE(&g->reslist, &res->base, next);
++    virtio_gpu_remove_resource(g, &res->base);
+ 
+     g_free(res);
+ 
+@@ -941,7 +941,7 @@
+     res->base.dmabuf_fd = info.fd;
+ 
+     /* Now live, cleaned up in virtio_gpu_virgl_resource_unref */
+-    QTAILQ_INSERT_HEAD(&g->reslist, &res->base, next);
++    virtio_gpu_add_resource(g, &res->base);
+     g_steal_pointer(&res);
+ }
+ 
+@@ -1132,10 +1132,6 @@
+     case VIRTIO_GPU_CMD_GET_CAPSET:
+     case VIRTIO_GPU_CMD_GET_DISPLAY_INFO:
+     case VIRTIO_GPU_CMD_GET_EDID:
+-#if VIRGL_VERSION_MAJOR >= 1
+-    case VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB:
+-    case VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB:
+-#endif
+         break;
+     default:
+         virgl_renderer_force_ctx_0();
+@@ -1268,6 +1264,7 @@
+     VirtIOGPU *g = opaque;
+     struct virtio_gpu_ctrl_command *cmd, *tmp;
+ 
++    virtio_gpu_ctrl_notify_begin(g);
+     QTAILQ_FOREACH_SAFE(cmd, &g->fenceq, next, tmp) {
+         /*
+          * the guest can end up emitting fences out of order
+@@ -1290,6 +1287,7 @@
+             trace_virtio_gpu_dec_inflight_fences(g->inflight);
+         }
+     }
++    virtio_gpu_ctrl_notify_end(g);
+ }
+ 
+ #if VIRGL_VERSION_MAJOR >= 1
+@@ -1298,6 +1296,7 @@
+     VirtIOGPU *g = opaque;
+     struct virtio_gpu_ctrl_command *cmd, *tmp;
+ 
++    virtio_gpu_ctrl_notify_begin(g);
+     QTAILQ_FOREACH_SAFE(cmd, &g->fenceq, next, tmp) {
+         if (cmd->cmd_hdr.flags & VIRTIO_GPU_FLAG_INFO_RING_IDX &&
+             cmd->cmd_hdr.ctx_id == ctx_id && cmd->cmd_hdr.ring_idx == ring_idx &&
+@@ -1312,6 +1311,7 @@
+             }
+         }
+     }
++    virtio_gpu_ctrl_notify_end(g);
+ }
+ #endif
+ 
+@@ -1344,6 +1344,7 @@
+ 
+     QSLIST_MOVE_ATOMIC(&async_fenceq, &gl->async_fenceq);
+ 
++    virtio_gpu_ctrl_notify_begin(g);
+     while (!QSLIST_EMPTY(&async_fenceq)) {
+         f = QSLIST_FIRST(&async_fenceq);
+ 
+@@ -1384,6 +1385,7 @@
+         trace_virtio_gpu_fence_resp(f->fence_id);
+         g_free(f);
+     }
++    virtio_gpu_ctrl_notify_end(g);
+ }
+ 
+ static void
+@@ -1521,8 +1523,10 @@
+                           (fenceq_pending && virtio_gpu_has_global_fence(g));
+ 
+     if (need_sync_poll) {
++        virtio_gpu_ctrl_notify_begin(g);
+         virgl_renderer_poll();
+         virtio_gpu_process_cmdq(g);
++        virtio_gpu_ctrl_notify_end(g);
+         cmdq_pending = !QTAILQ_EMPTY(&g->cmdq);
+         fenceq_pending = !QTAILQ_EMPTY(&g->fenceq);
+     }
+--- a/hw/display/virtio-gpu-rutabaga.c
++++ b/hw/display/virtio-gpu-rutabaga.c
+@@ -106,7 +106,7 @@
+     res->format = c2d.format;
+     res->resource_id = c2d.resource_id;
+ 
+-    QTAILQ_INSERT_HEAD(&g->reslist, res, next);
++    virtio_gpu_add_resource(g, res);
+ }
+ 
+ static void
+@@ -145,7 +145,7 @@
+     res->format = c3d.format;
+     res->resource_id = c3d.resource_id;
+ 
+-    QTAILQ_INSERT_HEAD(&g->reslist, res, next);
++    virtio_gpu_add_resource(g, res);
+ }
+ 
+ static void
+@@ -169,7 +169,7 @@
+         pixman_image_unref(res->image);
+     }
+ 
+-    QTAILQ_REMOVE(&g->reslist, res, next);
++    virtio_gpu_remove_resource(g, res);
+     g_free(res);
+ }
+ 
+@@ -654,7 +654,7 @@
+ 
+     CHECK(!result, cmd);
+ 
+-    QTAILQ_INSERT_HEAD(&g->reslist, res, next);
++    virtio_gpu_add_resource(g, res);
+     res = NULL;
+ }
+ 
+--- a/target/arm/hvf/hvf.c
++++ b/target/arm/hvf/hvf.c
+@@ -2485,35 +2485,70 @@
+             break;
+         }
+ 
+-        /* Handle dirty page logging for ram. */
++        /* Handle dirty page logging for ram and single-pass MMIO writes. */
+         if (iswrite) {
+-            hwaddr xlat;
+-            MemoryRegion *mr = address_space_translate(as, ipa, &xlat,
+-                                                       NULL, true,
+-                                                       MEMTXATTRS_UNSPECIFIED);
+-            if (memory_region_is_ram(mr)) {
+-                uintptr_t page_size = hvf_get_map_granule();
+-                intptr_t page_mask = -(intptr_t)page_size;
+-                uint64_t ipa_page = ipa & page_mask;
++            bool handled = false;
++            {
++                hwaddr xlat;
++                hwaddr l = len;
++                MemoryRegion *mr;
+ 
+-                /* TODO: Inject exception to the guest. */
+-                assert(!mr->readonly);
++                RCU_READ_LOCK_GUARD();
++                mr = flatview_translate(address_space_to_flatview(as), ipa,
++                                        &xlat, &l, true,
++                                        MEMTXATTRS_UNSPECIFIED);
++                if (unlikely(memory_region_is_ram(mr))) {
++                    uintptr_t page_size = hvf_get_map_granule();
++                    intptr_t page_mask = -(intptr_t)page_size;
++                    uint64_t ipa_page = ipa & page_mask;
+ 
+-                if (memory_region_get_dirty_log_mask(mr)) {
+-                    memory_region_set_dirty(mr, xlat, page_size);
+-                    hvf_unprotect_dirty_range(ipa_page, page_size);
++                    /* TODO: Inject exception to the guest. */
++                    assert(!mr->readonly);
++
++                    if (memory_region_get_dirty_log_mask(mr)) {
++                        memory_region_set_dirty(mr, xlat, page_size);
++                        hvf_unprotect_dirty_range(ipa_page, page_size);
++                    }
++
++                    /* Retry with page writes enabled. */
++                    break;
+                 }
+ 
+-                /* Retry with page writes enabled. */
++                /*
++                 * TODO: If s1ptw, this is an error in the guest os page tables.
++                 * Inject the exception into the guest.
++                 */
++                assert(!s1ptw);
++
++                if (likely(isv && l == len &&
++                           !memory_access_is_direct(mr, true,
++                                                    MEMTXATTRS_UNSPECIFIED) &&
++                           memory_access_size(mr, len, xlat) == (int)len)) {
++                    val = hvf_get_reg(cpu, srt);
++                    if (len < 8) {
++                        val &= (1ULL << (len * 8)) - 1;
++                    }
++                    bool release_lock = prepare_mmio_access(mr);
++                    memory_region_dispatch_write(mr, xlat, val,
++                                                 size_memop(len),
++                                                 MEMTXATTRS_UNSPECIFIED);
++                    if (release_lock) {
++                        bql_unlock();
++                    }
++                    handled = true;
++                }
++            }
++            if (likely(handled)) {
++                advance_pc = true;
+                 break;
+             }
++        } else {
++            /*
++             * TODO: If s1ptw, this is an error in the guest os page tables.
++             * Inject the exception into the guest.
++             */
++            assert(!s1ptw);
+         }
+-
+-        /*
+-         * TODO: If s1ptw, this is an error in the guest os page tables.
+-         * Inject the exception into the guest.
+-         */
+-        assert(!s1ptw);
+ 
+         /*
+          * ISV=0: syndrome doesn't carry access size/register info.
+--- a/ui/egl-context.c
++++ b/ui/egl-context.c
+@@ -43,6 +43,7 @@
+     }
+     if (!eglMakeCurrent(qemu_egl_display,
+                         EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
++        qemu_egl_current_ctx = EGL_NO_CONTEXT;
+         error_report("egl: eglMakeCurrent failed: %s", qemu_egl_get_error_string());
+         return -1;
+     }
+--- a/ui/mvo-shared-frame.c
++++ b/ui/mvo-shared-frame.c
+@@ -41,6 +41,7 @@
+     uint8_t epoch[16], rx[PACKET], tx[PACKET], expected_ack[PACKET];
+     size_t rx_used, tx_used;
+     bool attached, waiting_ack, request, descriptor_sent, tx_descriptors;
++    bool tx_write_armed;
+     QEMUTimer *deadline;
+     uint64_t copy_count, copy_ns;
+     unsigned reports;
+@@ -81,7 +82,7 @@
+     if (s->peer>=0) { qemu_set_fd_handler(s->peer,NULL,NULL,NULL);close(s->peer);s->peer=-1; }
+     /* The consumer's own mappings/FDs keep any in-flight GPU pages alive.
+      * Retired memory is never overwritten or repurposed after disconnect. */
+-    clear_pool(s);s->rx_used=0;s->tx_used=PACKET;
++    clear_pool(s);s->rx_used=0;s->tx_used=PACKET;s->tx_write_armed=false;
+     s->waiting_ack=false;s->request=false;s->sequence=0;s->last_generation=0;
+ }
+ static void expired(void *opaque) { close_peer(opaque); }
+@@ -107,7 +108,8 @@
+         memcpy(s->expected_ack,bytes,PACKET);stw_le_p(s->expected_ack+6,ACK);
+         s->waiting_ack=true;
+     }
+-    arm(s);write_peer(s);
++    write_peer(s);
++    if (s->peer>=0 && (s->tx_used<PACKET || s->waiting_ack)) arm(s);
+ }
+ static void write_peer(void *opaque)
+ {
+@@ -124,12 +126,22 @@
+     }
+     ssize_t n=sendmsg(s->peer,&msg,0);
+     if (n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK)) {
+-        qemu_set_fd_handler(s->peer,read_peer,write_peer,s);return;
++        if (!s->tx_write_armed) {
++            s->tx_write_armed=true;
++            qemu_set_fd_handler(s->peer,read_peer,write_peer,s);
++        }
++        return;
+     }
+     if (n<=0) { close_peer(s);return; }
+     s->descriptor_sent=true;s->tx_used+=(size_t)n;
+-    qemu_set_fd_handler(s->peer,read_peer,s->tx_used<PACKET?write_peer:NULL,s);
+-    if (s->tx_used==PACKET && !s->waiting_ack && !s->rx_used) timer_del(s->deadline);
++    bool need_write=s->tx_used<PACKET;
++    if (need_write!=s->tx_write_armed) {
++        s->tx_write_armed=need_write;
++        qemu_set_fd_handler(s->peer,read_peer,need_write?write_peer:NULL,s);
++    }
++    if (s->tx_used==PACKET && !s->waiting_ack && !s->rx_used && timer_pending(s->deadline)) {
++        timer_del(s->deadline);
++    }
+ }
+ static bool allocate_pool(MVOSharedFrameServer *s)
+ {
+@@ -423,9 +435,12 @@
+             }
+         }
+         if (unexpected || msg.msg_flags&(MSG_TRUNC|MSG_CTRUNC)) { close_peer(s);return; }
+-        if (!s->rx_used) arm(s);
++        bool was_empty = s->rx_used == 0;
+         s->rx_used+=(size_t)n;
+-        if (s->rx_used<PACKET) return;
++        if (s->rx_used<PACKET) {
++            if (was_empty) arm(s);
++            return;
++        }
+         uint8_t *b=s->rx;s->rx_used=0;
+         if (ldl_le_p(b)!=0x534f564d || lduw_le_p(b+4)!=1 || ldq_le_p(b+72)!=0 ||
+             memcmp(b+8,s->epoch,16) || s->tx_used!=PACKET) { close_peer(s);return; }
+@@ -453,7 +468,8 @@
+             if (s->waiting_ack || s->request || memcmp(b,expected,PACKET)) { close_peer(s);return; }
+             s->request=true;
+         } else { close_peer(s);return; }
+-        timer_del(s->deadline);advance(s);
++        if (timer_pending(s->deadline)) timer_del(s->deadline);
++        advance(s);
+     }
+ }
+ static void accept_peer(void *opaque)
+@@ -465,7 +481,7 @@
+     if (s->peer>=0 || getpeereid(fd,&user,&group) || user!=geteuid() ||
+         fcntl(fd,F_SETFL,O_NONBLOCK) || fcntl(fd,F_SETFD,FD_CLOEXEC) ||
+         setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&no_signal,sizeof no_signal)) { close(fd);return; }
+-    s->peer=fd;s->tx_used=PACKET;s->sequence=s->last_generation=0;
++    s->peer=fd;s->tx_used=PACKET;s->tx_write_armed=false;s->sequence=s->last_generation=0;
+     arc4random_buf(s->epoch,sizeof s->epoch);qemu_set_fd_handler(fd,read_peer,NULL,s);
+     uint8_t b[PACKET];header(s,b,READY);start_tx(s,b,false,false);
+ }
+--- a/ui/mvo-metal-readback.m
++++ b/ui/mvo-metal-readback.m
+@@ -77,19 +77,25 @@
+ bool mvo_metal_can_read(void *texture)
+ {
+     id<MTLTexture> t = (id<MTLTexture>)texture;
+-    return t && t.storageMode == MTLStorageModeShared &&
+-        (t.pixelFormat == MTLPixelFormatBGRA8Unorm ||
+-         t.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB ||
+-         t.pixelFormat == MTLPixelFormatRGBA8Unorm ||
+-         t.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB);
++    if (!t || t.storageMode != MTLStorageModeShared) {
++        return false;
++    }
++    const MTLPixelFormat fmt = t.pixelFormat;
++    return fmt == MTLPixelFormatBGRA8Unorm ||
++        fmt == MTLPixelFormatBGRA8Unorm_sRGB ||
++        fmt == MTLPixelFormatRGBA8Unorm ||
++        fmt == MTLPixelFormatRGBA8Unorm_sRGB;
+ }
+ 
+ bool mvo_metal_can_publish(void *texture)
+ {
+     id<MTLTexture> t = (id<MTLTexture>)texture;
+-    return mvo_metal_can_read(texture) &&
+-        (t.pixelFormat == MTLPixelFormatBGRA8Unorm ||
+-         t.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB);
++    if (!t || t.storageMode != MTLStorageModeShared) {
++        return false;
++    }
++    const MTLPixelFormat fmt = t.pixelFormat;
++    return fmt == MTLPixelFormatBGRA8Unorm ||
++        fmt == MTLPixelFormatBGRA8Unorm_sRGB;
+ }
+ 
+ void *mvo_metal_import_output(void *texture, void *bytes, size_t length)
+@@ -135,20 +141,35 @@
+ 
+ static bool mvo_metal_snapshot_bounds(id<MTLTexture> source, id<MTLBuffer> target,
+                                       uint32_t stride, uint32_t width, uint32_t height,
+-                                      uint32_t x, uint32_t y)
++                                      uint32_t x, uint32_t y,
++                                      id<MTLDevice> *out_device)
+ {
+-    return mvo_metal_can_publish(source) && target && source.device == target.device &&
+-        width && height && (uint64_t)width * 4 <= stride &&
+-        (uint64_t)stride * height <= target.length &&
+-        x <= source.width && y <= source.height &&
+-        width <= source.width - x && height <= source.height - y;
++    if (!mvo_metal_can_publish(source) || !target || !width || !height ||
++        (uint64_t)width * 4 > stride || (uint64_t)stride * height > target.length) {
++        return false;
++    }
++    id<MTLDevice> device = source.device;
++    if (device != target.device) {
++        return false;
++    }
++    const NSUInteger src_width = source.width;
++    const NSUInteger src_height = source.height;
++    if (x > src_width || y > src_height ||
++        width > src_width - x || height > src_height - y) {
++        return false;
++    }
++    if (out_device) {
++        *out_device = device;
++    }
++    return true;
+ }
+ 
+ static bool mvo_metal_copy_shared(id<MTLTexture> source, id<MTLBuffer> target,
+-                                     uint32_t stride, uint32_t width, uint32_t height,
+-                                     uint32_t x, uint32_t y)
++                                  id<MTLDevice> device,
++                                  uint32_t stride, uint32_t width, uint32_t height,
++                                  uint32_t x, uint32_t y)
+ {
+-    if (!source.device.hasUnifiedMemory || source.textureType != MTLTextureType2D) {
++    if (!device.hasUnifiedMemory || source.textureType != MTLTextureType2D) {
+         return false;
+     }
+     id<MTLBuffer> backing = source.buffer;
+@@ -159,14 +180,15 @@
+     }
+     const NSUInteger offset = source.bufferOffset;
+     const NSUInteger row = source.bufferBytesPerRow;
++    const NSUInteger backing_length = backing.length;
+     const uint64_t row_offset = (uint64_t)x * 4;
+     const uint64_t row_bytes = (uint64_t)width * 4;
+     const uint64_t pixel_end = row_offset + row_bytes;
+     const uint64_t last_row = (uint64_t)y + height - 1;
+-    if (offset > backing.length || pixel_end > row) {
++    if (offset > backing_length || pixel_end > row) {
+         return false;
+     }
+-    const NSUInteger available = backing.length - offset;
++    const NSUInteger available = backing_length - offset;
+     if (pixel_end > available || last_row > (available - pixel_end) / row) {
+         return false;
+     }
+@@ -179,7 +201,7 @@
+     const uint64_t total_bytes = row_bytes * height;
+     const bool contiguous = (row_bytes == stride && row_bytes == row);
+     if (height >= 512 && total_bytes >= 6u * 1024u * 1024u) {
+-        const size_t stripes = 4u;
++        const size_t stripes = (total_bytes >= 24u * 1024u * 1024u) ? 8u : 4u;
+         dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+         dispatch_apply(stripes, queue, ^(size_t stripe) {
+             const uint32_t line_begin = (uint32_t)(((uint64_t)height * stripe) / stripes);
+@@ -216,10 +238,11 @@
+ bool mvo_metal_publish_cpu(void *texture, void *buffer, uint32_t stride,
+                            uint32_t width, uint32_t height, uint32_t x, uint32_t y)
+ {
+-    @autoreleasepool {
+-        return mvo_metal_snapshot_bounds(texture, buffer, stride, width, height, x, y) &&
+-            mvo_metal_copy_shared(texture, buffer, stride, width, height, x, y);
+-    }
++    id<MTLDevice> device = nil;
++    return mvo_metal_snapshot_bounds((id<MTLTexture>)texture, (id<MTLBuffer>)buffer,
++                                     stride, width, height, x, y, &device) &&
++        mvo_metal_copy_shared((id<MTLTexture>)texture, (id<MTLBuffer>)buffer,
++                              device, stride, width, height, x, y);
+ }
+ 
+ /* The virtio flush owns the completed scanout for this call. Copy visible
+@@ -228,18 +251,19 @@
+                        uint32_t width, uint32_t height, uint32_t x, uint32_t y)
+ {
+     static id<MTLCommandQueue> queue;
++    id<MTLTexture> source = (id<MTLTexture>)texture;
++    id<MTLBuffer> target = (id<MTLBuffer>)buffer;
++    id<MTLDevice> device = nil;
++    if (!mvo_metal_snapshot_bounds(source, target, stride, width, height, x, y, &device)) {
++        return false;
++    }
++    if (mvo_metal_copy_shared(source, target, device, stride, width, height, x, y)) {
++        return true;
++    }
+     @autoreleasepool {
+-        id<MTLTexture> source = (id<MTLTexture>)texture;
+-        id<MTLBuffer> target = (id<MTLBuffer>)buffer;
+-        if (!mvo_metal_snapshot_bounds(source, target, stride, width, height, x, y)) {
+-            return false;
+-        }
+-        if (mvo_metal_copy_shared(source, target, stride, width, height, x, y)) {
+-            return true;
+-        }
+-        if (queue.device != source.device) {
++        if (queue.device != device) {
+             [queue release];
+-            queue = [source.device newCommandQueue];
++            queue = [device newCommandQueue];
+         }
+         id<MTLCommandBuffer> command = [queue commandBuffer];
+         id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];

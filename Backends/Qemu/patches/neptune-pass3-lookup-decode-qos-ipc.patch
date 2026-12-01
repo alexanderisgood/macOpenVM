@@ -1,0 +1,632 @@
+--- a/meson.build
++++ b/meson.build
+@@ -77,6 +77,9 @@
+    '-fvisibility=hidden',
+    '-fno-strict-aliasing',
+ ]
++if with_host_darwin
++   flags += ['-mno-outline']
++endif
+ 
+ add_project_arguments(cc.get_supported_arguments(flags), language : 'c')
+ 
+--- a/src/neptune/npt_cs.h
++++ b/src/neptune/npt_cs.h
+@@ -144,6 +144,10 @@
+    mtx_unlock(&enc->mutex);
+ }
+ 
++__attribute__((noinline, cold))
++void
++npt_cs_encoder_write_failed(struct npt_cs_encoder *enc);
++
+ static inline void
+ npt_cs_encoder_write(struct npt_cs_encoder *enc,
+                      size_t size,
+@@ -153,13 +157,31 @@
+    assert(val_size <= size);
+ 
+    if (unlikely(size > (size_t)(enc->end - enc->cur))) {
+-      npt_log("failed to write the reply stream");
+-      npt_cs_encoder_set_fatal(enc);
++      npt_cs_encoder_write_failed(enc);
+       return;
+    }
+ 
+-   if (enc->cur != val)
++   if (__builtin_constant_p(val_size)) {
++      if (val_size == 4) {
++         uint32_t tmp;
++         memcpy(&tmp, val, 4);
++         memcpy(enc->cur, &tmp, 4);
++      } else if (val_size == 8) {
++         uint64_t tmp;
++         memcpy(&tmp, val, 8);
++         memcpy(enc->cur, &tmp, 8);
++      } else if (val_size == 2) {
++         uint16_t tmp;
++         memcpy(&tmp, val, 2);
++         memcpy(enc->cur, &tmp, 2);
++      } else if (val_size == 1) {
++         *enc->cur = *(const uint8_t *)val;
++      } else if (enc->cur != val) {
++         memcpy(enc->cur, val, val_size);
++      }
++   } else if (enc->cur != val) {
+       memcpy(enc->cur, val, val_size);
++   }
+    enc->cur += size;
+ }
+ 
+@@ -201,6 +223,7 @@
+    void *host_ptr;
+    uint64_t gen;   /* the slot's npt_context.object_gen when filled */
+    uint32_t type;
++   uint32_t last_expected; /* last verified compatible base/derived expected type */
+ };
+ 
+ struct npt_cs_decoder {
+@@ -260,9 +283,10 @@
+ static inline bool
+ npt_cs_decoder_take_handle_miss(struct npt_cs_decoder *dec)
+ {
+-   const bool miss = dec->handle_miss;
++   if (likely(!dec->handle_miss))
++      return false;
+    dec->handle_miss = false;
+-   return miss;
++   return true;
+ }
+ 
+ static inline void
+@@ -301,20 +325,51 @@
+ void
+ npt_cs_decoder_restore_state(struct npt_cs_decoder *dec);
+ 
++__attribute__((noinline, cold))
++void
++npt_cs_decoder_read_failed(struct npt_cs_decoder *dec,
++                           size_t size,
++                           void *val,
++                           size_t val_size);
++
++__attribute__((noinline, cold))
++void
++npt_cs_decoder_peek_failed(const struct npt_cs_decoder *dec,
++                           size_t size,
++                           void *val,
++                           size_t val_size);
++
+ static inline void
+ npt_cs_decoder_read(struct npt_cs_decoder *dec, size_t size, void *val, size_t val_size)
+ {
+    assert(val_size <= size);
+ 
+    if (unlikely(size > (size_t)(dec->end - dec->cur))) {
+-      npt_log("failed to read %zu bytes (remaining=%zu)", size, (size_t)(dec->end - dec->cur));
+-      npt_cs_decoder_set_fatal(dec);
+-      memset(val, 0, val_size);
++      npt_cs_decoder_read_failed(dec, size, val, val_size);
+       return;
+    }
+ 
+-   if (dec->cur != val)
++   if (__builtin_constant_p(val_size)) {
++      if (val_size == 4) {
++         uint32_t tmp;
++         memcpy(&tmp, dec->cur, 4);
++         memcpy(val, &tmp, 4);
++      } else if (val_size == 8) {
++         uint64_t tmp;
++         memcpy(&tmp, dec->cur, 8);
++         memcpy(val, &tmp, 8);
++      } else if (val_size == 2) {
++         uint16_t tmp;
++         memcpy(&tmp, dec->cur, 2);
++         memcpy(val, &tmp, 2);
++      } else if (val_size == 1) {
++         *(uint8_t *)val = *dec->cur;
++      } else if (dec->cur != val) {
++         memcpy(val, dec->cur, val_size);
++      }
++   } else if (dec->cur != val) {
+       memcpy(val, dec->cur, val_size);
++   }
+    dec->cur += size;
+ }
+ 
+@@ -327,14 +382,31 @@
+    assert(val_size <= size);
+ 
+    if (unlikely(size > (size_t)(dec->end - dec->cur))) {
+-      npt_log("failed to peek %zu bytes", size);
+-      npt_cs_decoder_set_fatal(dec);
+-      memset(val, 0, val_size);
++      npt_cs_decoder_peek_failed(dec, size, val, val_size);
+       return;
+    }
+ 
+-   if (dec->cur != val)
++   if (__builtin_constant_p(val_size)) {
++      if (val_size == 4) {
++         uint32_t tmp;
++         memcpy(&tmp, dec->cur, 4);
++         memcpy(val, &tmp, 4);
++      } else if (val_size == 8) {
++         uint64_t tmp;
++         memcpy(&tmp, dec->cur, 8);
++         memcpy(val, &tmp, 8);
++      } else if (val_size == 2) {
++         uint16_t tmp;
++         memcpy(&tmp, dec->cur, 2);
++         memcpy(val, &tmp, 2);
++      } else if (val_size == 1) {
++         *(uint8_t *)val = *dec->cur;
++      } else if (dec->cur != val) {
++         memcpy(val, dec->cur, val_size);
++      }
++   } else if (dec->cur != val) {
+       memcpy(val, dec->cur, val_size);
++   }
+ }
+ 
+ bool
+--- a/src/neptune/npt_cs.c
++++ b/src/neptune/npt_cs.c
+@@ -9,8 +9,38 @@
+ #include "npt_cs.h"
+ 
+ #include "npt_context.h"
++
++void
++npt_cs_encoder_write_failed(struct npt_cs_encoder *enc)
++{
++   npt_log("failed to write the reply stream");
++   npt_cs_encoder_set_fatal(enc);
++}
++
++void
++npt_cs_decoder_read_failed(struct npt_cs_decoder *dec,
++                           size_t size,
++                           void *val,
++                           size_t val_size)
++{
++   npt_log("failed to read %zu bytes (remaining=%zu)", size,
++           (size_t)(dec->end - dec->cur));
++   npt_cs_decoder_set_fatal(dec);
++   memset(val, 0, val_size);
++}
+ 
+ void
++npt_cs_decoder_peek_failed(const struct npt_cs_decoder *dec,
++                           size_t size,
++                           void *val,
++                           size_t val_size)
++{
++   npt_log("failed to peek %zu bytes", size);
++   npt_cs_decoder_set_fatal(dec);
++   memset(val, 0, val_size);
++}
++
++void
+ npt_cs_encoder_set_stream_locked(struct npt_cs_encoder *enc,
+                                  const struct npt_resource *res,
+                                  size_t offset,
+--- a/src/neptune/npt_context.c
++++ b/src/neptune/npt_context.c
+@@ -114,8 +114,9 @@
+    deadline.tv_sec += (time_t)(timeout_ms / 1000ull + ns / 1000000000ull);
+    deadline.tv_nsec = (long)(ns % 1000000000ull);
+ 
++   const struct npt_ring *self = npt_ring_current();
+    ctx->resource_waiters++;
+-   while (!entry && !ctx->cs_fatal_error) {
++   while (!entry && !ctx->cs_fatal_error && !(self && !self->started)) {
+       struct timespec now;
+       clock_gettime(CLOCK_MONOTONIC, &now);
+       int64_t rem_sec = (int64_t)deadline.tv_sec - (int64_t)now.tv_sec;
+@@ -651,8 +652,15 @@
+       gen = atomic_load_explicit(&ctx->object_gen[slot],
+                                  memory_order_acquire);
+       ce = &self->decoder.lookup_cache[slot];
+-      if (likely(ce->id == id && ce->gen == gen))
+-         return npt_object_type_is_compatible((npt_object_type)ce->type, want);
++      if (likely(ce->id == id && ce->gen == gen)) {
++         if (likely(ce->type == (uint32_t)want || ce->last_expected == (uint32_t)want))
++            return true;
++         if (npt_object_type_is_compatible((npt_object_type)ce->type, want)) {
++            ce->last_expected = (uint32_t)want;
++            return true;
++         }
++         return false;
++      }
+    }
+ 
+    mtx_lock(&ctx->object_mutex);
+@@ -671,13 +679,15 @@
+    const npt_object_type actual = obj ? obj->type : (npt_object_type)0;
+    void *host_ptr = obj ? obj->host_ptr : NULL;
+    mtx_unlock(&ctx->object_mutex);
++   const bool compat = host_ptr && npt_object_type_is_compatible(actual, want);
+    if (host_ptr && ce) {
+       ce->id = id;
+       ce->host_ptr = host_ptr;
+       ce->gen = gen;
+       ce->type = (uint32_t)actual;
++      ce->last_expected = compat ? (uint32_t)want : (uint32_t)actual;
+    }
+-   return host_ptr && npt_object_type_is_compatible(actual, want);
++   return compat;
+ }
+ 
+ 
+@@ -702,6 +712,7 @@
+       if (likely(ce->id == id && ce->gen == gen &&
+                  npt_object_type_is_compatible((npt_object_type)ce->type,
+                                                expected))) {
++         ce->last_expected = (uint32_t)expected;
+          if (unlikely(npt_profile_enabled()))
+             npt_profile_record_lookup(0, false, 0);
+          return ce->host_ptr;
+@@ -740,6 +751,7 @@
+    const npt_object_type actual = obj ? obj->type : (npt_object_type)0;
+    void *host_ptr = obj ? obj->host_ptr : NULL;
+    mtx_unlock(&ctx->object_mutex);
++   const bool compat = obj && npt_object_type_is_compatible(actual, expected);
+    if (obj && ce) {
+       /* Stamp the generation read before the table lookup: an unregister
+        * that raced it bumps past this value and the entry reads stale. */
+@@ -747,16 +759,16 @@
+       ce->host_ptr = host_ptr;
+       ce->gen = gen;
+       ce->type = (uint32_t)actual;
++      ce->last_expected = compat ? (uint32_t)expected : (uint32_t)actual;
+    }
+    if (unlikely(npt_profile_enabled())) {
+       /* cmd_type=0: per-method attribution happens at the ring loop. */
+       npt_profile_record_lookup(npt_profile_now_ns() - prof_t0,
+-                                !obj || !npt_object_type_is_compatible(
+-                                          actual, expected),
++                                !compat,
+                                 0);
+    }
+ 
+-   if (likely(obj && npt_object_type_is_compatible(actual, expected)))
++   if (likely(compat))
+       return host_ptr;
+ 
+    if (obj) {
+@@ -786,7 +798,7 @@
+                                                 memory_order_acquire);
+       const struct npt_cs_lookup_entry *ce = &dec->lookup_cache[slot];
+       if (likely(ce->id == id && ce->gen == gen &&
+-                 (ce->type == (uint32_t)expected ||
++                 (ce->last_expected == (uint32_t)expected ||
+                   expected == NPT_OBJECT_TYPE_IUNKNOWN)))
+          return ce->host_ptr;
+    }
+--- a/src/neptune/npt_ring.c
++++ b/src/neptune/npt_ring.c
+@@ -681,6 +681,12 @@
+     * both have to observe the cleared started flag. */
+    cnd_broadcast(&ring->cond);
+    mtx_unlock(&ring->mutex);
++
++   struct npt_context *ctx = ring->context;
++   mtx_lock(&ctx->resource_mutex);
++   if (ctx->resource_waiters)
++      cnd_broadcast(&ctx->resource_cond);
++   mtx_unlock(&ctx->resource_mutex);
+ 
+    thrd_join(ring->thread, NULL);
+ 
+--- a/server/render_context.c
++++ b/server/render_context.c
+@@ -9,6 +9,10 @@
+ #include <sys/mman.h>
+ #include <sys/socket.h>
+ #include <unistd.h>
++#ifdef __APPLE__
++#include <pthread.h>
++#include <sys/qos.h>
++#endif
+ 
+ #include "util/u_thread.h"
+ #include "virgl_util.h"
+@@ -76,6 +80,9 @@
+    struct render_context *ctx = arg;
+ 
+    u_thread_setname("virgl-fence");
++#ifdef __APPLE__
++   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
+ 
+    for (;;) {
+       struct render_context_op_submit_fence_request req;
+@@ -332,6 +339,9 @@
+ static bool
+ render_context_run(struct render_context *ctx)
+ {
++#ifdef __APPLE__
++   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
+    while (true) {
+       if (!render_context_dispatch(ctx))
+          return false;
+--- a/server/render_socket.c
++++ b/server/render_socket.c
+@@ -299,25 +299,24 @@
+ render_socket_sendmsg(struct render_socket *socket, const struct msghdr *msg)
+ {
+ #ifdef __APPLE__
+-   enum socket_state state = SOCKET_STATE_FIRST_MSG;
+    struct render_context_socket_header hdr = {
+       .length = htonl(msg->msg_iov[0].iov_len),
+    };
+-   ssize_t want = sizeof(hdr);
++   struct iovec iov[2] = {
++      { .iov_base = &hdr, .iov_len = sizeof(hdr) },
++      { .iov_base = msg->msg_iov[0].iov_base, .iov_len = msg->msg_iov[0].iov_len },
++   };
+    struct msghdr _msg = {
+-      .msg_iov =
+-         &(struct iovec){
+-            .iov_base = &hdr,
+-            .iov_len = want,
+-         },
+-      .msg_iovlen = 1,
++      .msg_iov = iov,
++      .msg_iovlen = 2,
+       .msg_control = msg->msg_control,
+       .msg_controllen = msg->msg_controllen,
+    };
++   size_t remaining = sizeof(hdr) + msg->msg_iov[0].iov_len;
+ 
+    assert(msg->msg_iovlen == 1);
+ 
+-   do {
++   while (remaining > 0) {
+       const ssize_t s = sendmsg(socket->fd, &_msg, MSG_NOSIGNAL);
+       if (unlikely(s < 0)) {
+          if (errno == EAGAIN || errno == EINTR)
+@@ -329,29 +328,28 @@
+       if (unlikely(s == 0)) {
+          render_log("failed to send message: socket disconnected");
+          return false;
+-      }
+-
+-      if (state == SOCKET_STATE_FIRST_MSG) {
+-         _msg.msg_controllen = 0;
+-         _msg.msg_control = NULL;
+-         state = SOCKET_STATE_HEADER;
+-      }
+-
+-      if (s <= want) {
+-         _msg.msg_iov[0].iov_base = (char *)_msg.msg_iov[0].iov_base + s;
+-         _msg.msg_iov[0].iov_len -= s;
+-         want -= s;
+       }
+ 
+-      if (!want && state == SOCKET_STATE_HEADER) {
+-         want = ntohl(hdr.length);
+-         _msg.msg_iov[0].iov_base = msg->msg_iov[0].iov_base;
+-         _msg.msg_iov[0].iov_len = want;
+-         state = SOCKET_STATE_DATA;
+-      } else if (!want && state == SOCKET_STATE_DATA) {
++      _msg.msg_controllen = 0;
++      _msg.msg_control = NULL;
++
++      size_t sent = (size_t)s;
++      if (likely(sent == remaining))
+          return true;
++      remaining -= sent;
++      while (sent > 0 && _msg.msg_iovlen > 0) {
++         if (sent >= _msg.msg_iov[0].iov_len) {
++            sent -= _msg.msg_iov[0].iov_len;
++            _msg.msg_iov++;
++            _msg.msg_iovlen--;
++         } else {
++            _msg.msg_iov[0].iov_base = (char *)_msg.msg_iov[0].iov_base + sent;
++            _msg.msg_iov[0].iov_len -= sent;
++            sent = 0;
++         }
+       }
+-   } while (true);
++   }
++   return true;
+ #else
+    do {
+       const ssize_t s = sendmsg(socket->fd, msg, MSG_NOSIGNAL);
+--- a/src/proxy/proxy_socket.c
++++ b/src/proxy/proxy_socket.c
+@@ -111,36 +111,29 @@
+    return (const int *)CMSG_DATA(cmsg);
+ }
+ 
+-#ifdef __APPLE__
+-enum socket_state {
+-   SOCKET_STATE_FIRST_MSG,
+-   SOCKET_STATE_HEADER,
+-   SOCKET_STATE_DATA,
+-};
+-#endif
+-
+ static bool
+ proxy_socket_recvmsg(struct proxy_socket *socket, struct msghdr *msg)
+ {
+ #ifdef __APPLE__
+-   enum socket_state state = SOCKET_STATE_FIRST_MSG;
+    struct render_context_socket_header hdr = {0};
+-   ssize_t want = sizeof(hdr);
++   const size_t expected_len = msg->msg_iov[0].iov_len;
++   struct iovec iov[2] = {
++      { .iov_base = &hdr, .iov_len = sizeof(hdr) },
++      { .iov_base = msg->msg_iov[0].iov_base, .iov_len = expected_len },
++   };
+    struct msghdr _msg = {
+-      .msg_iov =
+-         &(struct iovec){
+-            .iov_base = &hdr,
+-            .iov_len = want,
+-         },
+-      .msg_iovlen = 1,
++      .msg_iov = iov,
++      .msg_iovlen = 2,
+       .msg_control = msg->msg_control,
+       .msg_controllen = msg->msg_controllen,
+    };
+-   socklen_t _msg_controllen;
++   socklen_t _msg_controllen = 0;
++   bool first_msg = true;
++   size_t remaining = sizeof(hdr) + expected_len;
+ 
+    assert(msg->msg_iovlen == 1);
+ 
+-   do {
++   while (remaining > 0) {
+       const ssize_t s = recvmsg(socket->fd, &_msg, MSG_CMSG_CLOEXEC);
+       if (unlikely(s < 0)) {
+          if (errno == EAGAIN || errno == EINTR)
+@@ -154,9 +147,9 @@
+          return false;
+       }
+ 
+-      if (state == SOCKET_STATE_FIRST_MSG) {
++      if (first_msg) {
+          _msg_controllen = _msg.msg_controllen;
+-         state = SOCKET_STATE_HEADER;
++         first_msg = false;
+       } else {
+          /* retain the cmsg from first message */
+          assert(_msg.msg_controllen == 0);
+@@ -173,22 +166,37 @@
+          return false;
+       }
+ 
+-      if (s <= want) {
+-         _msg.msg_iov[0].iov_base = (char *)_msg.msg_iov[0].iov_base + s;
+-         _msg.msg_iov[0].iov_len -= s;
+-         want -= s;
+-      }
+-
+-      if (!want && state == SOCKET_STATE_HEADER) {
+-         want = ntohl(hdr.length);
+-         _msg.msg_iov[0].iov_base = msg->msg_iov[0].iov_base;
+-         _msg.msg_iov[0].iov_len = want;
+-         state = SOCKET_STATE_DATA;
+-      } else if (!want && state == SOCKET_STATE_DATA) {
+-         msg->msg_controllen = _msg_controllen;
++      size_t recvd = (size_t)s;
++      if (likely(recvd == remaining)) {
++         remaining = 0;
+          break;
+       }
+-   } while (true);
++      remaining -= recvd;
++      _msg.msg_control = NULL;
++      _msg.msg_controllen = 0;
++      while (recvd > 0 && _msg.msg_iovlen > 0) {
++         if (recvd >= _msg.msg_iov[0].iov_len) {
++            recvd -= _msg.msg_iov[0].iov_len;
++            _msg.msg_iov++;
++            _msg.msg_iovlen--;
++         } else {
++            _msg.msg_iov[0].iov_base = (char *)_msg.msg_iov[0].iov_base + recvd;
++            _msg.msg_iov[0].iov_len -= recvd;
++            recvd = 0;
++         }
++      }
++   }
++
++   msg->msg_controllen = _msg_controllen;
++   if (unlikely(ntohl(hdr.length) != expected_len)) {
++      proxy_log("failed to receive message: header length %u != expected %zu",
++                (unsigned)ntohl(hdr.length), expected_len);
++      int fd_count;
++      const int *fds = get_received_fds(msg, &fd_count);
++      for (int i = 0; i < fd_count; i++)
++         close(fds[i]);
++      return false;
++   }
+ #else
+    do {
+       const ssize_t s = recvmsg(socket->fd, msg, MSG_CMSG_CLOEXEC);
+@@ -287,25 +295,24 @@
+ proxy_socket_sendmsg(struct proxy_socket *socket, const struct msghdr *msg)
+ {
+ #ifdef __APPLE__
+-   enum socket_state state = SOCKET_STATE_FIRST_MSG;
+    struct render_context_socket_header hdr = {
+       .length = htonl(msg->msg_iov[0].iov_len),
+    };
+-   ssize_t want = sizeof(hdr);
++   struct iovec iov[2] = {
++      { .iov_base = &hdr, .iov_len = sizeof(hdr) },
++      { .iov_base = msg->msg_iov[0].iov_base, .iov_len = msg->msg_iov[0].iov_len },
++   };
+    struct msghdr _msg = {
+-      .msg_iov =
+-         &(struct iovec){
+-            .iov_base = &hdr,
+-            .iov_len = want,
+-         },
+-      .msg_iovlen = 1,
++      .msg_iov = iov,
++      .msg_iovlen = 2,
+       .msg_control = msg->msg_control,
+       .msg_controllen = msg->msg_controllen,
+    };
++   size_t remaining = sizeof(hdr) + msg->msg_iov[0].iov_len;
+ 
+    assert(msg->msg_iovlen == 1);
+ 
+-   do {
++   while (remaining > 0) {
+       const ssize_t s = sendmsg(socket->fd, &_msg, MSG_NOSIGNAL);
+       if (unlikely(s < 0)) {
+          if (errno == EAGAIN || errno == EINTR)
+@@ -319,27 +326,26 @@
+          return false;
+       }
+ 
+-      if (state == SOCKET_STATE_FIRST_MSG) {
+-         _msg.msg_controllen = 0;
+-         _msg.msg_control = NULL;
+-         state = SOCKET_STATE_HEADER;
+-      }
++      _msg.msg_controllen = 0;
++      _msg.msg_control = NULL;
+ 
+-      if (s <= want) {
+-         _msg.msg_iov[0].iov_base = (char *)_msg.msg_iov[0].iov_base + s;
+-         _msg.msg_iov[0].iov_len -= s;
+-         want -= s;
+-      }
+-
+-      if (!want && state == SOCKET_STATE_HEADER) {
+-         want = ntohl(hdr.length);
+-         _msg.msg_iov[0].iov_base = msg->msg_iov[0].iov_base;
+-         _msg.msg_iov[0].iov_len = want;
+-         state = SOCKET_STATE_DATA;
+-      } else if (!want && state == SOCKET_STATE_DATA) {
++      size_t sent = (size_t)s;
++      if (likely(sent == remaining))
+          return true;
++      remaining -= sent;
++      while (sent > 0 && _msg.msg_iovlen > 0) {
++         if (sent >= _msg.msg_iov[0].iov_len) {
++            sent -= _msg.msg_iov[0].iov_len;
++            _msg.msg_iov++;
++            _msg.msg_iovlen--;
++         } else {
++            _msg.msg_iov[0].iov_base = (char *)_msg.msg_iov[0].iov_base + sent;
++            _msg.msg_iov[0].iov_len -= sent;
++            sent = 0;
++         }
+       }
+-   } while (true);
++   }
++   return true;
+ #else
+    do {
+       const ssize_t s = sendmsg(socket->fd, msg, MSG_NOSIGNAL);

@@ -1,0 +1,355 @@
+--- a/src/d3d12/d3d12_pipeline_graphics.cpp
++++ b/src/d3d12/d3d12_pipeline_graphics.cpp
+@@ -24,8 +24,78 @@
+ #include "sha1/sha1_util.hpp"
+ #include "airconv_public.h"
+ #include "DXBCParser/DXBCUtils.h"
++#if defined(DXMT_NATIVE) && defined(__APPLE__)
++#include "DXBCParser/BlobContainer.h"
++#include "dxmt_native_dxil_graphics.hpp"
++#include <cstdlib>
++#include <dlfcn.h>
++#include <memory>
++#endif
+ 
+ namespace dxmt {
++
++constexpr uint32_t kGraphicsInputElements = 32;
++
++#if defined(DXMT_NATIVE) && defined(__APPLE__)
++namespace {
++
++bool hasGraphicsDXIL(const D3D12_SHADER_BYTECODE &code) {
++  if (!code.pShaderBytecode || code.BytecodeLength > UINT32_MAX)
++    return false;
++  microsoft::CDXBCParser container;
++  if (container.ReadDXBC(code.pShaderBytecode, UINT32(code.BytecodeLength)) != S_OK)
++    return false;
++  constexpr auto dxil = static_cast<microsoft::DXBCFourCC>(0x4c495844u);
++  return container.FindNextMatchingBlob(dxil, 0) != DXBC_BLOB_NOT_FOUND;
++}
++
++NativeDXILGraphicsCompiler graphicsDXILCompiler() {
++  static const auto compiler = [] {
++    auto provider = dlopen("@loader_path/libairconv-dxil.dylib", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
++    if (!provider)
++      return static_cast<NativeDXILGraphicsCompiler>(nullptr);
++    auto symbol = reinterpret_cast<NativeDXILGraphicsCompiler>(dlsym(provider, "mvo_compile_dxil_graphics"));
++    if (!symbol)
++      dlclose(provider);
++    return symbol;
++  }();
++  return compiler;
++}
++
++HRESULT compileDXILGraphics(WMT::Device device, const D3D12_SHADER_BYTECODE &code,
++                            const SM50_SHADER_ROOT_SIGNATURE_DATA &root, const char *entry,
++                            const NativeDXILGraphicsState &state, WMT::Reference<WMT::Function> &function) {
++  auto compiler = graphicsDXILCompiler();
++  if (!compiler)
++    return E_NOTIMPL;
++  void *bytes = nullptr;
++  size_t length = 0;
++  char diagnostic[512]{};
++  const int status = compiler(code.pShaderBytecode, code.BytecodeLength, root.bytecode, root.bytecode_length,
++                              entry, &state, &bytes, &length, diagnostic, sizeof(diagnostic));
++  std::unique_ptr<void, decltype(&std::free)> owned(bytes, std::free);
++  if (status != 0) {
++    ERR("Failed to translate DXIL graphics shader: ", diagnostic);
++    switch (status) {
++    case 1: return E_INVALIDARG;
++    case 3: return E_OUTOFMEMORY;
++    default: return E_FAIL;
++    }
++  }
++  if (!bytes || !length)
++    return E_FAIL;
++  WMT::Reference<WMT::Error> error;
++  auto library = device.newLibrary(WMT::MakeDispatchData(bytes, length), error);
++  if (!library) {
++    ERR("Failed to load DXIL graphics shader: ", error.description().getUTF8String());
++    return E_FAIL;
++  }
++  function = library.newFunction(entry);
++  return function ? S_OK : E_FAIL;
++}
++
++} // namespace
++#endif
+ 
+ constexpr WMTCompareFunction kCompareFunctionMap[] = {
+     WMTCompareFunctionNever, // padding 0
+@@ -160,7 +230,9 @@
+ ) {
+ 
+   using namespace microsoft;
+-  uint16_t append_offset[32] = {0};
++  if (NumElements > kGraphicsInputElements || (NumElements && !pInputElementDescs))
++    return E_INVALIDARG;
++  uint32_t append_offset[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT]{};
+   uint32_t register_mask = 0;
+ 
+   CSignatureParser parser;
+@@ -174,6 +246,8 @@
+   UINT attribute_count = 0;
+   for (UINT j = 0; j < NumElements; j++) {
+     auto &desc = pInputElementDescs[j];
++    if (!desc.SemanticName || desc.InputSlot >= D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT)
++      return E_INVALIDARG;
+ 
+     MTL_DXGI_FORMAT_DESC metal_format;
+     if (FAILED(MTLQueryDXGIFormat(device->GetMTLDevice(), desc.Format, metal_format))) {
+@@ -200,6 +274,8 @@
+     if (pSig == pParameters + num_parameters)
+       continue; // shader has no such input register, so skip it
+     auto &inputSig = *pSig;
++    if (inputSig.Register >= kGraphicsInputElements)
++      return E_INVALIDARG;
+     auto &attribute = pInputLayout[attribute_count++];
+ 
+     attribute.format = metal_format.AttributeFormat;
+@@ -211,13 +287,14 @@
+     attribute.step_function = desc.InputSlotClass;
+     attribute.step_rate =
+         desc.InputSlotClass == D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA ? desc.InstanceDataStepRate : 1;
+-    register_mask |= (1 << inputSig.Register);
++    register_mask |= (1u << inputSig.Register);
+   }
+   for (UINT i = 0; i < num_parameters; i++) {
+     auto &inputSig = pParameters[i];
+     if (inputSig.SystemValue != D3D10_SB_NAME_UNDEFINED)
+       continue; // ignore SIV & SGV
+-    if (!(register_mask & (1 << inputSig.Register))) {
++    if (inputSig.Register >= kGraphicsInputElements ||
++        !(register_mask & (1u << inputSig.Register))) {
+       WARN(
+           "CreateInputLayout: Vertex shader expects ", inputSig.SemanticName, "_", inputSig.SemanticIndex,
+           " but it's not in input layout element descriptors"
+@@ -232,10 +309,21 @@
+ 
+ class MTLD3D12GraphicsPipelineStateImpl : public MTLD3D12Pageable<MTLD3D12GraphicsPipelineState> {
+ 
+-  sm50_shader_t shader_vs;
+-  sm50_shader_t shader_ps;
+-  MTL_SHADER_REFLECTION ref_vs;
+-  MTL_SHADER_REFLECTION ref_ps;
++  struct LegacyTranslation {
++    sm50_shader_t shader{};
++    sm50_bitcode_t bitcode{};
++    sm50_error_t error{};
++    MTL_SHADER_REFLECTION reflection{};
++
++    ~LegacyTranslation() {
++      if (bitcode)
++        SM50DestroyBitcode(bitcode);
++      if (shader)
++        SM50Destroy(shader);
++      if (error)
++        SM50FreeError(error);
++    }
++  };
+ 
+ public:
+   MTLD3D12GraphicsPipelineStateImpl(MTLD3D12Device *pDevice) :
+@@ -250,6 +338,9 @@
+ 
+   HRESULT
+   Initialize(const D3D12_GRAPHICS_PIPELINE_STATE_DESC *pDesc) {
++    if (!pDesc || pDesc->NumRenderTargets > D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT ||
++        pDesc->InputLayout.NumElements > kGraphicsInputElements)
++      return E_INVALIDARG;
+     if (pDesc->StreamOutput.NumEntries) {
+       ERR("CreatePipelineState: SO not supported");
+       return E_NOTIMPL;
+@@ -266,7 +357,6 @@
+     }
+ 
+     HRESULT hr;
+-    sm50_error_t sm50_err;
+     auto metal = device_->GetMTLDevice();
+     WMT::Reference<WMT::Error> err;
+     WMT::Reference<WMT::Function> vs_func, ps_func;
+@@ -278,11 +368,16 @@
+     common.next = nullptr;
+ 
+     if (pDesc->VS.pShaderBytecode) {
+-      if (SM50Initialize(pDesc->VS.pShaderBytecode, pDesc->VS.BytecodeLength, &shader_vs, &ref_vs, &sm50_err)) {
++      LegacyTranslation vs;
++#if defined(DXMT_NATIVE) && defined(__APPLE__)
++      const bool isDXIL = hasGraphicsDXIL(pDesc->VS);
++      if (!isDXIL)
++#endif
++      if (SM50Initialize(pDesc->VS.pShaderBytecode, pDesc->VS.BytecodeLength, &vs.shader, &vs.reflection, &vs.error)) {
+         ERR("Failed to parse vs shader");
+         return E_FAIL;
+       }
+-      SM50_SHADER_IA_INPUT_LAYOUT_DATA data_ia_layout;
++      SM50_SHADER_IA_INPUT_LAYOUT_DATA data_ia_layout{};
+       data_ia_layout.type = SM50_SHADER_IA_INPUT_LAYOUT;
+       data_ia_layout.index_buffer_format = SM50_INDEX_BUFFER_FORMAT_NONE;
+       std::vector<SM50_IA_INPUT_ELEMENT> elements(pDesc->InputLayout.NumElements);
+@@ -290,14 +385,13 @@
+           device_, pDesc->VS.pShaderBytecode, pDesc->InputLayout.pInputElementDescs, pDesc->InputLayout.NumElements,
+           elements.data(), &data_ia_layout.num_elements
+       );
++      if (FAILED(hr))
++        return hr;
+       elements.resize(data_ia_layout.num_elements);
+       data_ia_layout.elements = elements.data();
+-      if (FAILED(hr)) {
+-        return hr;
+-      }
+       slot_mask = 0;
+       for (auto &element : elements) {
+-        slot_mask |= (1 << element.slot);
++        slot_mask |= (1u << element.slot);
+       }
+       data_ia_layout.slot_mask = slot_mask;
+       data_ia_layout.next = &common;
+@@ -313,20 +407,40 @@
+       }
+       rootsig.next = &data_ia_layout;
+ 
+-      sm50_bitcode_t vs_bitcode;
+-
+-      if (SM50Compile(
+-              shader_vs, (SM50_SHADER_COMPILATION_ARGUMENT_DATA *)&rootsig, "vs_main", &vs_bitcode, &sm50_err
+-          )) {
+-        ERR("Failed to compile vs shader");
+-        return E_FAIL;
+-      }
+-
+-      SM50_COMPILED_BITCODE vs_bitcode_compiled;
+-      SM50GetCompiledBitcode(vs_bitcode, &vs_bitcode_compiled);
+-      auto vs_data = WMT::MakeDispatchData(vs_bitcode_compiled.Data, vs_bitcode_compiled.Size);
+-      auto vs_lib = metal.newLibrary(vs_data, err);
+-      vs_func = vs_lib.newFunction("vs_main");
++#if defined(DXMT_NATIVE) && defined(__APPLE__)
++      if (isDXIL) {
++        static_assert(sizeof(SM50_IA_INPUT_ELEMENT) == 20);
++        NativeDXILGraphicsState state{};
++        state.stage = NativeDXILGraphicsState::vertex;
++        state.slot_mask = slot_mask;
++        state.element_count = data_ia_layout.num_elements;
++        state.elements = data_ia_layout.elements;
++        hr = compileDXILGraphics(metal, pDesc->VS, rootsig, "vs_main", state, vs_func);
++        if (FAILED(hr))
++          return hr;
++      } else
++#endif
++      {
++
++        if (SM50Compile(
++                vs.shader, (SM50_SHADER_COMPILATION_ARGUMENT_DATA *)&rootsig, "vs_main", &vs.bitcode, &vs.error
++            )) {
++          ERR("Failed to compile vs shader");
++          return E_FAIL;
++        }
++
++        SM50_COMPILED_BITCODE vs_bitcode_compiled;
++        SM50GetCompiledBitcode(vs.bitcode, &vs_bitcode_compiled);
++        auto vs_data = WMT::MakeDispatchData(vs_bitcode_compiled.Data, vs_bitcode_compiled.Size);
++        auto vs_lib = metal.newLibrary(vs_data, err);
++        if (!vs_lib) {
++          ERR("Failed to load vs shader: ", err.description().getUTF8String());
++          return E_FAIL;
++        }
++        vs_func = vs_lib.newFunction("vs_main");
++        if (!vs_func)
++          return E_FAIL;
++      }
+     } else {
+       ERR("no vertex shader");
+       return E_INVALIDARG;
+@@ -403,11 +517,16 @@
+     }
+ 
+     if (pDesc->PS.pShaderBytecode) {
++      LegacyTranslation ps;
+       auto sha1 = Sha1HashState::compute(pDesc->PS.pShaderBytecode, pDesc->PS.BytecodeLength);
+ 
+       std::string ps_name = "ps_main" + sha1.string().substr(0, 8);
+ 
+-      if (SM50Initialize(pDesc->PS.pShaderBytecode, pDesc->PS.BytecodeLength, &shader_ps, &ref_ps, &sm50_err)) {
++#if defined(DXMT_NATIVE) && defined(__APPLE__)
++      const bool isDXIL = hasGraphicsDXIL(pDesc->PS);
++      if (!isDXIL)
++#endif
++      if (SM50Initialize(pDesc->PS.pShaderBytecode, pDesc->PS.BytecodeLength, &ps.shader, &ps.reflection, &ps.error)) {
+         ERR("Failed to parse ps shader");
+         return E_FAIL;
+       }
+@@ -432,18 +551,38 @@
+       }
+       rootsig.next = &data_ps;
+ 
+-      sm50_bitcode_t ps_bitcode;
+-      if (SM50Compile(
+-              shader_ps, (SM50_SHADER_COMPILATION_ARGUMENT_DATA *)&rootsig, ps_name.c_str(), &ps_bitcode, &sm50_err
+-          )) {
+-        ERR("Failed to compile ps shader");
+-        return E_FAIL;
+-      }
+-      SM50_COMPILED_BITCODE ps_bitcode_compiled;
+-      SM50GetCompiledBitcode(ps_bitcode, &ps_bitcode_compiled);
+-      auto ps_data = WMT::MakeDispatchData(ps_bitcode_compiled.Data, ps_bitcode_compiled.Size);
+-      auto ps_lib = metal.newLibrary(ps_data, err);
+-      ps_func = ps_lib.newFunction(ps_name.c_str());
++#if defined(DXMT_NATIVE) && defined(__APPLE__)
++      if (isDXIL) {
++        NativeDXILGraphicsState state{};
++        state.stage = NativeDXILGraphicsState::pixel;
++        state.sample_mask = pDesc->SampleMask;
++        state.dual_source_blending = dual_source_blending;
++        for (unsigned attachment = 0; attachment < pDesc->NumRenderTargets; attachment++)
++          state.pixel_formats[attachment] = info.colors[attachment].pixel_format;
++        hr = compileDXILGraphics(metal, pDesc->PS, rootsig, ps_name.c_str(), state, ps_func);
++        if (FAILED(hr))
++          return hr;
++      } else
++#endif
++      {
++        if (SM50Compile(
++                ps.shader, (SM50_SHADER_COMPILATION_ARGUMENT_DATA *)&rootsig, ps_name.c_str(), &ps.bitcode, &ps.error
++            )) {
++          ERR("Failed to compile ps shader");
++          return E_FAIL;
++        }
++        SM50_COMPILED_BITCODE ps_bitcode_compiled;
++        SM50GetCompiledBitcode(ps.bitcode, &ps_bitcode_compiled);
++        auto ps_data = WMT::MakeDispatchData(ps_bitcode_compiled.Data, ps_bitcode_compiled.Size);
++        auto ps_lib = metal.newLibrary(ps_data, err);
++        if (!ps_lib) {
++          ERR("Failed to load ps shader: ", err.description().getUTF8String());
++          return E_FAIL;
++        }
++        ps_func = ps_lib.newFunction(ps_name.c_str());
++        if (!ps_func)
++          return E_FAIL;
++      }
+     }
+ 
+     // PSO
+--- /dev/null
++++ b/src/d3d12/dxmt_native_dxil_graphics.hpp
+@@ -0,0 +1,20 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++
++struct NativeDXILGraphicsState {
++  enum : uint32_t { vertex = 1, pixel = 2 };
++  uint32_t stage;
++  uint32_t slot_mask;
++  uint32_t element_count;
++  const void *elements;
++  uint32_t sample_mask;
++  uint32_t dual_source_blending;
++  uint32_t pixel_formats[8];
++};
++
++using NativeDXILGraphicsCompiler = int (*)(
++    const void *, size_t, const void *, size_t, const char *, const NativeDXILGraphicsState *,
++    void **, size_t *, char *, size_t);

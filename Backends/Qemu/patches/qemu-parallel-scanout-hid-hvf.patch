@@ -1,0 +1,161 @@
+--- a/ui/mvo-metal-readback.m
++++ b/ui/mvo-metal-readback.m
+@@ -3,6 +3,7 @@
+ #include "mvo-metal-swizzle.h"
+ #import <Foundation/Foundation.h>
+ #import <Metal/Metal.h>
++#include <dispatch/dispatch.h>
+ 
+ void *mvo_metal_retain(void *texture)
+ {
+@@ -116,7 +117,30 @@
+         return false;
+     }
+     src += offset + (uint64_t)y * row + row_offset;
+-    if (row_bytes == stride && row_bytes == row) {
++    const uint64_t total_bytes = row_bytes * height;
++    const bool contiguous = (row_bytes == stride && row_bytes == row);
++    if (height >= 512 && total_bytes >= 6u * 1024u * 1024u) {
++        const size_t stripes = 4u;
++        dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
++        dispatch_apply(stripes, queue, ^(size_t stripe) {
++            const uint32_t line_begin = (uint32_t)(((uint64_t)height * stripe) / stripes);
++            const uint32_t line_end = (uint32_t)(((uint64_t)height * (stripe + 1)) / stripes);
++            const uint32_t lines = line_end - line_begin;
++            if (!lines) {
++                return;
++            }
++            if (contiguous) {
++                memcpy(dst + (uint64_t)line_begin * stride,
++                       src + (uint64_t)line_begin * row,
++                       (uint64_t)lines * stride);
++            } else {
++                for (uint32_t line = line_begin; line < line_end; ++line) {
++                    memcpy(dst + (uint64_t)line * stride,
++                           src + (uint64_t)line * row, row_bytes);
++                }
++            }
++        });
++    } else if (contiguous) {
+         memcpy(dst, src, (uint64_t)stride * height);
+     } else {
+         for (uint32_t line = 0; line < height; ++line) {
+@@ -192,9 +216,22 @@
+             fromRegion:MTLRegionMake2D(x, y, width, height) mipmapLevel:0];
+         if (t.pixelFormat == MTLPixelFormatRGBA8Unorm ||
+             t.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB) {
+-            for (uint32_t row = 0; row < height; row++) {
+-                uint8_t *p = target + (uint64_t)row * stride;
+-                mvo_rgba_to_bgra_row(p, width);
++            if (height >= 512 && (uint64_t)width * height >= 512u * 1024u) {
++                const size_t stripes = 4u;
++                dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
++                dispatch_apply(stripes, queue, ^(size_t stripe) {
++                    const uint32_t row_begin = (uint32_t)(((uint64_t)height * stripe) / stripes);
++                    const uint32_t row_end = (uint32_t)(((uint64_t)height * (stripe + 1)) / stripes);
++                    for (uint32_t row = row_begin; row < row_end; row++) {
++                        uint8_t *p = target + (uint64_t)row * stride;
++                        mvo_rgba_to_bgra_row(p, width);
++                    }
++                });
++            } else {
++                for (uint32_t row = 0; row < height; row++) {
++                    uint8_t *p = target + (uint64_t)row * stride;
++                    mvo_rgba_to_bgra_row(p, width);
++                }
+             }
+         }
+         return true;
+--- a/ui/mvo-shared-frame.c
++++ b/ui/mvo-shared-frame.c
+@@ -245,9 +245,14 @@
+         close_peer(s);
+         return;
+     }
+-    for (uint32_t y=0;y<s->height;y++) {
+-        memcpy(s->maps[slot]+(size_t)y*s->stride,
+-               s->source+(size_t)y*s->source_stride,(size_t)s->width*4);
++    const size_t row_bytes = (size_t)s->width * 4;
++    if (s->stride == row_bytes && s->source_stride == row_bytes) {
++        memcpy(s->maps[slot], s->source, row_bytes * s->height);
++    } else {
++        for (uint32_t y=0;y<s->height;y++) {
++            memcpy(s->maps[slot]+(size_t)y*s->stride,
++                   s->source+(size_t)y*s->source_stride,row_bytes);
++        }
+     }
+     s->copy_ns+=qemu_clock_get_ns(QEMU_CLOCK_REALTIME)-started;
+     if (++s->copy_count==120) {
+--- a/hw/usb/dev-hid.c
++++ b/hw/usb/dev-hid.c
+@@ -102,7 +102,7 @@
+             .bEndpointAddress      = USB_DIR_IN | 0x01,
+             .bmAttributes          = USB_ENDPOINT_XFER_INT,
+             .wMaxPacketSize        = 4,
+-            .bInterval             = 0x0a,
++            .bInterval             = 1, /* 1 ms = 1000 Hz */
+         },
+     },
+ };
+@@ -133,7 +133,7 @@
+             .bEndpointAddress      = USB_DIR_IN | 0x01,
+             .bmAttributes          = USB_ENDPOINT_XFER_INT,
+             .wMaxPacketSize        = 4,
+-            .bInterval             = 7, /* 2 ^ (8-1) * 125 usecs = 8 ms */
++            .bInterval             = 4, /* 2 ^ (4-1) * 125 usecs = 1 ms */
+         },
+     },
+ };
+@@ -163,7 +163,7 @@
+             .bEndpointAddress      = USB_DIR_IN | 0x01,
+             .bmAttributes          = USB_ENDPOINT_XFER_INT,
+             .wMaxPacketSize        = 8,
+-            .bInterval             = 0x0a,
++            .bInterval             = 1, /* 1 ms = 1000 Hz */
+         },
+     },
+ };
+@@ -224,7 +224,7 @@
+             .bEndpointAddress      = USB_DIR_IN | 0x01,
+             .bmAttributes          = USB_ENDPOINT_XFER_INT,
+             .wMaxPacketSize        = 8,
+-            .bInterval             = 0x0a,
++            .bInterval             = 1, /* 1 ms = 1000 Hz */
+         },
+     },
+ };
+@@ -255,7 +255,7 @@
+             .bEndpointAddress      = USB_DIR_IN | 0x01,
+             .bmAttributes          = USB_ENDPOINT_XFER_INT,
+             .wMaxPacketSize        = 8,
+-            .bInterval             = 7, /* 2 ^ (8-1) * 125 usecs = 8 ms */
++            .bInterval             = 4, /* 2 ^ (4-1) * 125 usecs = 1 ms */
+         },
+     },
+ };
+--- a/accel/hvf/hvf-accel-ops.c
++++ b/accel/hvf/hvf-accel-ops.c
+@@ -59,6 +59,10 @@
+ #include "system/hvf.h"
+ #include "system/hvf_int.h"
+ #include <mach/mach_time.h>
++#ifdef __APPLE__
++#include <pthread.h>
++#include <sys/qos.h>
++#endif
+ 
+ HVFState *hvf_state;
+ 
+@@ -157,6 +161,12 @@
+     int r;
+ 
+     assert(hvf_enabled());
++
++#ifdef __APPLE__
++    /* Keep guest vCPU threads scheduled on Apple Silicon performance cores
++     * even when QEMU is spawned from a background helper process. */
++    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
+ 
+     rcu_register_thread();
+ 

@@ -37,6 +37,8 @@ import VMCore
     let moveAfter = try #require(coalescer.enqueue(sample(45)))
     let rightDown = try #require(coalescer.enqueue(sample(50, buttons: 4)))
     let rightUp = try #require(coalescer.enqueue(sample(60)))
+    #expect(down.isButtonEdge && up.isButtonEdge && rightDown.isButtonEdge && rightUp.isButtonEdge)
+    #expect(!move.isButtonEdge && !drag.isButtonEdge && !moveAfter.isButtonEdge)
     #expect(move.take() == sample(10))
     #expect(down.take() == sample(20, buttons: 1))
     #expect(drag.take() == sample(35, buttons: 1))
@@ -68,6 +70,7 @@ import VMCore
     let newEpoch = UUID()
     let reconnected = try #require(
       coalescer.enqueue(sample(30, width: 640, epoch: newEpoch)))
+    #expect(!old.isButtonEdge && !resized.isButtonEdge && !reconnected.isButtonEdge)
     #expect(old.take() == sample(10))
     #expect(resized.take() == sample(20, width: 640))
     #expect(reconnected.take() == sample(30, width: 640, epoch: newEpoch))

@@ -1,0 +1,187 @@
+Read Metal stage counters for Direct3D 11 timestamp queries
+
+--- a/src/winemetal/Metal.hpp
++++ b/src/winemetal/Metal.hpp
+@@ -651,6 +651,11 @@
+   LogContainer
+   logs() {
+     return LogContainer{MTLCommandBuffer_logs(handle)};
++  }
++
++  uint64_t
++  gpuStartTime() {
++    return MTLCommandBuffer_property(handle, WMTCommandBufferPropertyGPUStartTime);
+   }
+ 
+   uint64_t
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -2994,7 +2994,10 @@
+   struct unixcall_mtlcountersamplebuffer_newtimestampbuffer *params = obj;
+   id<MTLDevice> device = (id<MTLDevice>)params->device;
+ 
+-  MTLCounterSampleBufferDescriptor *desc = [[MTLCounterSampleBufferDescriptor alloc] init];
++  params->ret = 0;
++  if (![device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary])
++    return STATUS_SUCCESS;
++
+   NSArray<id<MTLCounterSet>> *counter_sets = [device counterSets];
+   id<MTLCounterSet> timestamp_counter_set = nil;
+   for (id<MTLCounterSet> counterSet in counter_sets) {
+@@ -3003,6 +3006,10 @@
+       break;
+     }
+   }
++  if (!timestamp_counter_set)
++    return STATUS_SUCCESS;
++
++  MTLCounterSampleBufferDescriptor *desc = [[MTLCounterSampleBufferDescriptor alloc] init];
+   desc.counterSet = timestamp_counter_set;
+   desc.sampleCount = params->sample_count;
+   desc.storageMode = params->shared ? MTLStorageModeShared : MTLStorageModePrivate;
+@@ -3020,7 +3027,7 @@
+   id<MTLCounterSampleBuffer> sample_buffer = (id<MTLCounterSampleBuffer>)params->sample_buffer;
+ 
+   NSData *data = [sample_buffer resolveCounterRange:NSMakeRange(params->start, params->len)];
+-  if (data && params->data_out.ptr) {
++  if (data.length == params->data_length && params->data_out.ptr) {
+     [data getBytes:params->data_out.ptr length:params->data_length];
+   }
+   return STATUS_SUCCESS;
+--- a/src/dxmt/dxmt_occlusion_query.hpp
++++ b/src/dxmt/dxmt_occlusion_query.hpp
+@@ -3,6 +3,8 @@
+ #include "Metal.hpp"
+ #include "rc/util_rc_ptr.hpp"
+ #include "wsi_platform.hpp"
++#include "log/log.hpp"
++#include <algorithm>
+ #include <atomic>
+ #include <cassert>
+ #include <cstdint>
+@@ -224,77 +226,61 @@
+ 
+ using TimestampQueryList = std::vector<std::pair<Rc<TimestampQuery>, uint64_t>>;
+ 
+-class TimestampReadbackSBuf {
+-public:
+-  TimestampReadbackSBuf(
++class TimestampReadback {
++public:
++  TimestampReadback(
+       WMT::Device device, WMT::CommandBuffer cmdbuf, uint64_t num_samples, TimestampQueryList &&queries
+-  ) :
+-      queries_(std::move(queries)),
+-      num_samples_(num_samples) {
+-    sample_buffer_ = device.newCounterSampleBuffer(num_samples, true);
+-  }
+-
+-  ~TimestampReadbackSBuf() {
+-    // TODO: small_vector opt
+-    std::vector<uint64_t> results(num_samples_);
+-    sample_buffer_.resolveCounterRange(0, num_samples_, results.data(), num_samples_ * sizeof(uint64_t));
+-    for (const auto &[query, sample_index] : queries_) {
+-      query->issue(results[sample_index]);
+-    }
+-  }
+-
+-  TimestampReadbackSBuf(const TimestampReadbackSBuf &) = delete;
+-  TimestampReadbackSBuf(TimestampReadbackSBuf &&) = delete;
++  ) : queries_(std::move(queries)), cmdbuf_(cmdbuf) {
++    if (num_samples > UINT32_MAX)
++      return;
++    sample_buffer_ = device.newCounterSampleBuffer(static_cast<uint32_t>(num_samples), true);
++    if (sample_buffer_)
++      results_.resize(num_samples, UINT64_MAX);
++  }
++
++  ~TimestampReadback() {
++    const uint64_t end = cmdbuf_.gpuEndTime();
++    const bool sampled = resolveSamples(end);
++    if (sampled && Logger::logLevel() == LogLevel::Trace)
++      TRACE("Metal timestamp samples used: ", results_.size());
++    // Preserve Direct3D's submission order across overlapping Metal buffers.
++    thread_local uint64_t latest = 0;
++    for (const auto &[query, index] : queries_) {
++      latest = std::max(latest, sampled ? results_[index] : end);
++      query->issue(latest);
++    }
++  }
++
++  TimestampReadback(const TimestampReadback &) = delete;
++  TimestampReadback(TimestampReadback &&) = delete;
+ 
+   WMT::CounterSampleBuffer
+   sampleBuffer() {
+     return sample_buffer_;
+-  };
+-
+-private:
+-  TimestampQueryList queries_;
+-  WMT::Reference<WMT::CounterSampleBuffer> sample_buffer_;
+-  uint64_t num_samples_;
+-};
+-
+-class TimestampReadbackCBuf {
+-public:
+-  TimestampReadbackCBuf(
+-      WMT::Device, WMT::CommandBuffer cmdbuf, uint64_t, TimestampQueryList &&queries
+-  ) :
+-      queries_(std::move(queries)),
+-      cmdbuf_(cmdbuf) {}
+-
+-  ~TimestampReadbackCBuf() {
+-    /**
+-    There is no implicit relationship between `gpuEndTime` and order of commit, but we still want a later issued query
+-    to return a timestamp greater or equal to previous ones, so check and use maximum.
+-
+-    `thread_local` makes sense because this destructor is only called on 1. finishing thread 2. (abnormal) device
+-    destruction
+-    */
+-    thread_local uint64_t latest_ts_on_finish_thread = 0;
+-    latest_ts_on_finish_thread = std::max(cmdbuf_.gpuEndTime(), latest_ts_on_finish_thread);
+-    for (const auto &entry : queries_) {
+-      entry.first->issue(latest_ts_on_finish_thread);
+-    }
+-  }
+-
+-  TimestampReadbackCBuf(const TimestampReadbackCBuf &) = delete;
+-  TimestampReadbackCBuf(TimestampReadbackCBuf &&) = delete;
+-
+-  WMT::CounterSampleBuffer
+-  sampleBuffer() {
+-    return {};
+-  };
+-
+-private:
++  }
++
++private:
++  bool
++  resolveSamples(uint64_t end) {
++    if (!sample_buffer_ || results_.empty())
++      return false;
++    sample_buffer_.resolveCounterRange(0, results_.size(), results_.data(), results_.size() * sizeof(uint64_t));
++    const uint64_t start = cmdbuf_.gpuStartTime();
++    const uint64_t first = results_.front(), last = results_.back();
++    // The command-buffer times are nanoseconds. Use counters already in
++    // that time domain and allow for hardware and double conversion rounding.
++    constexpr uint64_t rounding_ns = 1000;
++    return start > 0 && end >= start && first > 0 && last != UINT64_MAX &&
++           (first >= start || start - first <= rounding_ns) &&
++           (last <= end || last - end <= rounding_ns) &&
++           std::is_sorted(results_.begin(), results_.end());
++  }
++
+   TimestampQueryList queries_;
+   WMT::CommandBuffer cmdbuf_;
+-};
+-
+-// compile-time: choose a timestamp impl: SBuf (sample buffer) or CBuf (command buffer `gpuEndTime`)
+-using TimestampReadback = TimestampReadbackCBuf;
++  WMT::Reference<WMT::CounterSampleBuffer> sample_buffer_;
++  std::vector<uint64_t> results_;
++};
+ 
+ class TimestampQueryState {
+ public:

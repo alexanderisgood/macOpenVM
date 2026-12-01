@@ -28,16 +28,37 @@ public struct ReviewedQemuResource: Equatable, Sendable {
 public struct ReviewedQemuCreationResources: Equatable, Sendable {
   public static let profile = "experimental-windows-arm64-offline-v1"
   public static let minimumHostMajorVersion = 27
+  // Accelerated Windows uses the 4 KiB Hypervisor.framework IPA granule.
+  static let minimumBundledHostMajorVersion = 26
   public let resources: [ReviewedQemuResource]
   public let uefiVariablesTemplate: Data
+  public var secureBootEnabled: Bool { !uefiVariablesTemplate.isEmpty }
+  let requiredHostMajorVersion: Int
+  let legacyBundleIdentity: [ReviewedQemuResource]?
+
+  package static func advertisedHostMajorVersion(in bundle: Bundle) -> Int {
+    guard bundle.object(forInfoDictionaryKey: "MVOHasWindowsRuntime") as? Bool == true,
+      let major = bundle.object(forInfoDictionaryKey: "MVOWindowsRuntimeHostMajor") as? Int,
+      (minimumBundledHostMajorVersion...65535).contains(major)
+    else { return minimumHostMajorVersion }
+    return major
+  }
 
   public init(resources: [ReviewedQemuResource], uefiVariablesTemplate: Data = Data()) throws {
+    try self.init(
+      resources: resources, uefiVariablesTemplate: uefiVariablesTemplate, legacyBundleIdentity: nil)
+  }
+
+  init(
+    resources: [ReviewedQemuResource], uefiVariablesTemplate: Data = Data(),
+    legacyBundleIdentity: [ReviewedQemuResource]?,
+    requiredHostMajorVersion: Int = Self.minimumHostMajorVersion
+  ) throws {
     guard resources.count == QemuCreationResourceRole.allCases.count,
       Set(resources.map(\.role)) == Set(QemuCreationResourceRole.allCases),
       Set(resources.map { $0.url.path }).count == resources.count,
-      // The actual reviewed uefi-vars-sysbus fresh-store input is an empty file,
-      // not an invented JSON document or a copy of an existing VM's trust store.
       uefiVariablesTemplate.isEmpty
+        || (legacyBundleIdentity != nil && QemuWindowsSecureBoot.matchesSeed(uefiVariablesTemplate))
     else { throw qemuCreationFailure(.invalidConfiguration) }
     for resource in resources { try QemuCreationResourceIO.validateDescription(resource) }
     var ordered: [ReviewedQemuResource] = []
@@ -49,6 +70,8 @@ public struct ReviewedQemuCreationResources: Equatable, Sendable {
     }
     self.resources = ordered
     self.uefiVariablesTemplate = uefiVariablesTemplate
+    self.requiredHostMajorVersion = requiredHostMajorVersion
+    self.legacyBundleIdentity = legacyBundleIdentity
   }
 
   public func resource(_ role: QemuCreationResourceRole) throws -> ReviewedQemuResource {
@@ -63,28 +86,211 @@ public struct ReviewedQemuCreationResources: Equatable, Sendable {
   }
 }
 
+enum QemuWindowsSecureBoot {
+  static let filename = "windows-secure-boot.json"
+  static let seedBytes: UInt64 = 18_446
+  // Microsoft ARM64 LegacyFirmwareDefaults v1.7.2, encoded by the fixture builder.
+  static let seedSHA256 = "3ac78c5c1963e58d8c32006ca985648aed345f8b224d0539adaff18a9f03275d"
+
+  static func matchesSeed(_ bytes: Data) -> Bool {
+    bytes.count == seedBytes && QemuPlatformIdentityCodec.digest(bytes) == seedSHA256
+  }
+
+  @discardableResult static func validateStore(_ bytes: Data) throws -> Int {
+    guard let store = try? JSONDecoder().decode(Store.self, from: bytes), store.version == 2 else {
+      throw registeredQemuFailure()
+    }
+    // QEMU's force-secure-boot still requires an enrolled platform key. Allow
+    // authenticated updates to these databases while rejecting a lost store.
+    for (name, guid) in requiredDatabases {
+      let entries = store.variables.filter { $0.name == name && $0.guid.lowercased() == guid }
+      guard entries.count == 1, let entry = entries.first, entry.attr == 0x27,
+        hasSignatureEntries(entry.data)
+      else { throw registeredQemuFailure() }
+    }
+    return store.variables.count
+  }
+
+  static func countVariables(_ bytes: Data) throws -> (total: Int, nonSecureBoot: Int) {
+    if bytes.isEmpty { return (0, 0) }
+    guard let store = try? JSONDecoder().decode(Store.self, from: bytes), store.version == 2 else {
+      throw registeredQemuFailure()
+    }
+    let preserved = store.variables.filter { !isManagedSecureBootVariable($0) }.count
+    return (store.variables.count, preserved)
+  }
+
+  static func mergeSeed(
+    _ seed: Data, into existing: Data
+  ) throws -> (data: Data, preservedCount: Int, totalCount: Int) {
+    guard matchesSeed(seed),
+      let seedStore = try? JSONDecoder().decode(Store.self, from: seed),
+      seedStore.version == 2
+    else { throw registeredQemuFailure() }
+
+    let existingVariables: [Store.Variable]
+    if existing.isEmpty {
+      existingVariables = []
+    } else {
+      guard let parsed = try? JSONDecoder().decode(Store.self, from: existing),
+        parsed.version == 2
+      else { throw registeredQemuFailure() }
+      existingVariables = parsed.variables
+    }
+
+    let preserved = existingVariables.filter { !isManagedSecureBootVariable($0) }
+    let mergedVariables = preserved + seedStore.variables
+    let mergedStore = Store(version: 2, variables: mergedVariables)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    var encoded = try encoder.encode(mergedStore)
+    encoded.append(0x0a)
+    guard encoded.count <= 1_048_576, estimatedStorageBytes(mergedVariables) <= 262_144 else {
+      throw registeredQemuFailure()
+    }
+    try validateStore(encoded)
+    return (encoded, preserved.count, mergedVariables.count)
+  }
+
+  private static let requiredDatabases: [(String, String)] = [
+    ("PK", "8be4df61-93ca-11d2-aa0d-00e098032b8c"),
+    ("KEK", "8be4df61-93ca-11d2-aa0d-00e098032b8c"),
+    ("db", "d719b2cb-3d3a-4596-a3bc-dad00e67656f"),
+    ("dbx", "d719b2cb-3d3a-4596-a3bc-dad00e67656f"),
+  ]
+
+  private static let managedSecureBootKeys: Set<String> = [
+    "PK|8be4df61-93ca-11d2-aa0d-00e098032b8c",
+    "KEK|8be4df61-93ca-11d2-aa0d-00e098032b8c",
+    "db|d719b2cb-3d3a-4596-a3bc-dad00e67656f",
+    "dbx|d719b2cb-3d3a-4596-a3bc-dad00e67656f",
+    "SecureBootEnable|f0a30bc7-af08-4556-99c4-001009c93a44",
+    "CustomMode|c076ec0c-7028-4399-a072-71ee5c448b9f",
+    "SetupMode|8be4df61-93ca-11d2-aa0d-00e098032b8c",
+    "SecureBoot|8be4df61-93ca-11d2-aa0d-00e098032b8c",
+    "VendorKeys|8be4df61-93ca-11d2-aa0d-00e098032b8c",
+    "VendorKeysNv|8be4df61-93ca-11d2-aa0d-00e098032b8c",
+  ]
+
+  private static func isManagedSecureBootVariable(_ variable: Store.Variable) -> Bool {
+    managedSecureBootKeys.contains("\(variable.name)|\(variable.guid.lowercased())")
+  }
+
+  private static func estimatedStorageBytes(_ variables: [Store.Variable]) -> Int {
+    // Matches QEMU's uefi_vars_update_storage accounting (struct overhead + UCS-2 name + data + digest).
+    variables.reduce(0) { total, variable in
+      let nameBytes = (variable.name.utf16.count + 1) * 2
+      let dataBytes = variable.data.utf8.count / 2
+      let digestBytes = (variable.digest?.utf8.count ?? 0) / 2
+      return total + 96 + nameBytes + dataBytes + digestBytes
+    }
+  }
+
+  private static func hasSignatureEntries(_ hex: String) -> Bool {
+    let text = Array(hex.utf8)
+    guard text.count >= 56, text.count.isMultiple(of: 2) else { return false }
+    var bytes = [UInt8]()
+    bytes.reserveCapacity(text.count / 2)
+    for index in stride(from: 0, to: text.count, by: 2) {
+      guard let high = hexDigit(text[index]), let low = hexDigit(text[index + 1]) else {
+        return false
+      }
+      bytes.append(high * 16 + low)
+    }
+    var offset = 0
+    while offset < bytes.count {
+      guard bytes.count - offset >= 28 else { return false }
+      let length = littleEndianUInt32(bytes, at: offset + 16)
+      let header = littleEndianUInt32(bytes, at: offset + 20)
+      let entry = littleEndianUInt32(bytes, at: offset + 24)
+      guard length >= 28, length <= bytes.count - offset, header <= length - 28 else {
+        return false
+      }
+      let entries = length - 28 - header
+      guard entry > 16, entries >= entry, entries.isMultiple(of: entry) else { return false }
+      offset += length
+    }
+    return true
+  }
+
+  private static func hexDigit(_ value: UInt8) -> UInt8? {
+    switch value {
+    case 48...57: return value - 48
+    case 65...70: return value - 55
+    case 97...102: return value - 87
+    default: return nil
+    }
+  }
+
+  private static func littleEndianUInt32(_ bytes: [UInt8], at offset: Int) -> Int {
+    Int(bytes[offset]) | Int(bytes[offset + 1]) << 8 | Int(bytes[offset + 2]) << 16
+      | Int(bytes[offset + 3]) << 24
+  }
+
+  private struct Store: Codable {
+    struct Variable: Codable {
+      let name: String
+      let guid: String
+      let attr: UInt32
+      let data: String
+      let time: String?
+      let digest: String?
+    }
+
+    let version: Int
+    let variables: [Variable]
+  }
+}
+
 /// Saved data is provenance only. Admission requires the independently reviewed bundle and VM.
 public enum QemuPlatformIdentityCodec {
   public static let maximumBytes = 8192
   public static let filename = "qemu-platform.json"
   public static let variablesFilename = "uefi-vars.json"
   public static let tpmDirectory = "tpm-state"
+  private static let bundledProfile = "windows-arm64-virt-11.1-v2"
 
   public static func encode(
     for configuration: VMConfiguration, resources: ReviewedQemuCreationResources
   ) throws -> Data {
+    try encode(
+      for: configuration, resources: resources, variablesTemplate: resources.uefiVariablesTemplate)
+  }
+
+  private static func encode(
+    for configuration: VMConfiguration, resources: ReviewedQemuCreationResources,
+    variablesTemplate: Data
+  ) throws -> Data {
     guard configuration.guest == .windows11, configuration.backend == .qemuHVF,
       configuration.architecture == .arm64, configuration.boot == .efi
     else { throw qemuCreationFailure(.invalidConfiguration) }
-    let record = Record(
-      schemaVersion: 1, vmID: configuration.id,
-      profile: ReviewedQemuCreationResources.profile,
+    let portable = resources.legacyBundleIdentity != nil
+    let bound = portable ? [try resources.resource(.firmware)] : resources.resources
+    let record = record(
+      portable: portable, configuration: configuration, variablesTemplate: variablesTemplate,
+      bound: bound.map {
+        Resource(
+          role: $0.role, path: portable ? nil : $0.url.path, byteCount: $0.byteCount,
+          sha256: $0.sha256)
+      })
+    return try encode(record)
+  }
+
+  private static func record(
+    portable: Bool, configuration: VMConfiguration, variablesTemplate: Data,
+    bound: [Resource]
+  ) -> Record {
+    // Keep the canonical VM identity stable across changes to host compatibility.
+    Record(
+      schemaVersion: portable ? 2 : 1, vmID: configuration.id,
+      profile: portable ? bundledProfile : ReviewedQemuCreationResources.profile,
       minimumHostMajorVersion: ReviewedQemuCreationResources.minimumHostMajorVersion,
-      resources: resources.resources.map {
-        Resource(role: $0.role, path: $0.url.path, byteCount: $0.byteCount, sha256: $0.sha256)
-      }, variablesFilename: variablesFilename,
-      variablesTemplateByteCount: resources.uefiVariablesTemplate.count,
-      variablesTemplateSHA256: digest(resources.uefiVariablesTemplate), tpmDirectory: tpmDirectory)
+      resources: bound, variablesFilename: variablesFilename,
+      variablesTemplateByteCount: variablesTemplate.count,
+      variablesTemplateSHA256: digest(variablesTemplate), tpmDirectory: tpmDirectory)
+  }
+
+  private static func encode(_ record: Record) throws -> Data {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let bytes = try encoder.encode(record)
@@ -94,16 +300,42 @@ public enum QemuPlatformIdentityCodec {
 
   /// Exact canonical bytes reject unknown/duplicate keys and arbitrary nested input
   /// without constructing an untrusted object graph or deriving resource authority.
-  public static func validate(
+  /// A successful result records whether this VM was created with Secure Boot.
+  @discardableResult public static func validate(
     _ data: Data, for configuration: VMConfiguration,
     resources: ReviewedQemuCreationResources
-  ) throws {
-    guard !data.isEmpty, data.count <= maximumBytes,
-      data == (try encode(for: configuration, resources: resources))
+  ) throws -> Bool {
+    guard !data.isEmpty, data.count <= maximumBytes else {
+      throw qemuCreationFailure(.corruptMetadata)
+    }
+    if data == (try encode(for: configuration, resources: resources)) {
+      return resources.secureBootEnabled
+    }
+    if resources.secureBootEnabled,
+      data == (try encode(for: configuration, resources: resources, variablesTemplate: Data()))
+    {
+      return false
+    }
+    // Checkout paths in an older VM are provenance. Reconstruct its canonical
+    // record with independently pinned digests and launch only bundled images.
+    guard let legacy = resources.legacyBundleIdentity, !legacy.isEmpty,
+      let previous = try? JSONDecoder().decode(Record.self, from: data),
+      previous.schemaVersion == 1, previous.resources.count == legacy.count
     else { throw qemuCreationFailure(.corruptMetadata) }
+    let bound = try zip(legacy, previous.resources).map { expected, saved in
+      guard let path = saved.path, path.hasPrefix("/"),
+        QemuCreationLocalPath.isValid(URL(fileURLWithPath: path), maximumBytes: 4096)
+      else { throw qemuCreationFailure(.corruptMetadata) }
+      return Resource(
+        role: expected.role, path: path, byteCount: expected.byteCount, sha256: expected.sha256)
+    }
+    let reproduced = record(
+      portable: false, configuration: configuration, variablesTemplate: Data(), bound: bound)
+    guard data == (try encode(reproduced)) else { throw qemuCreationFailure(.corruptMetadata) }
+    return false
   }
 
-  private struct Record: Encodable {
+  private struct Record: Codable {
     let schemaVersion: Int
     let vmID: UUID
     let profile: String
@@ -115,14 +347,14 @@ public enum QemuPlatformIdentityCodec {
     let tpmDirectory: String
   }
 
-  private struct Resource: Encodable {
+  private struct Resource: Codable {
     let role: QemuCreationResourceRole
-    let path: String
+    let path: String?
     let byteCount: UInt64
     let sha256: String
   }
 
-  private static func digest(_ data: Data) -> String {
+  fileprivate static func digest(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
   }
 }

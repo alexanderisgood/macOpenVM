@@ -1,0 +1,609 @@
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -815,131 +815,109 @@
+   ClearView(ID3D11View *pView, const FLOAT Color[4], const D3D11_RECT *pRect, UINT NumRects) override {
+     std::lock_guard<mutex_t> lock(mutex);
+ 
+-    if (NumRects && !pRect)
+-      return;
+-    if (!pView)
+-      return;
+-
+-    auto color = std::array<float, 4>({Color[0], Color[1], Color[2], Color[3]});
+-
+-    while (auto expected = com_cast<ID3D11RenderTargetView>(pView)) {
++    if (!pView || !Color || (!pRect && NumRects) || (pRect && !NumRects))
++      return;
++
++    const std::array<float, 4> color{Color[0], Color[1], Color[2], Color[3]};
++    auto for_each_rect = [&](uint32_t width, uint32_t height, auto emit) {
++      if (!pRect) {
++        emit(0, 0, width, height);
++        return;
++      }
++      for (unsigned i = 0; i < NumRects; ++i) {
++        const auto &rect = pRect[i];
++        const auto left = std::clamp<int64_t>(rect.left, 0, width);
++        const auto top = std::clamp<int64_t>(rect.top, 0, height);
++        const auto right = std::clamp<int64_t>(rect.right, 0, width);
++        const auto bottom = std::clamp<int64_t>(rect.bottom, 0, height);
++        if (left < right && top < bottom)
++          emit(left, top, right - left, bottom - top);
++      }
++    };
++    auto covers_view = [&](uint32_t width, uint32_t height) {
++      return !pRect || (NumRects == 1 && pRect[0].left <= 0 && pRect[0].top <= 0 &&
++          pRect[0].right >= int64_t(width) && pRect[0].bottom >= int64_t(height));
++    };
++    auto clear_render_rects = [&](Rc<Texture> texture, TextureViewKey view) {
++      const auto width = texture->width(view);
++      const auto height = texture->height(view);
++      InvalidateCurrentPass(true);
++      EmitST([texture, view](ArgumentEncodingContext &enc) {
++        enc.clear_rt_cmd.begin(texture, view);
++      });
++      for_each_rect(width, height, [&](uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
++        EmitOP([=](ArgumentEncodingContext &enc) {
++          enc.clear_rt_cmd.clear(x, y, w, h, color);
++        });
++      });
++      EmitST([](ArgumentEncodingContext &enc) {
++        enc.clear_rt_cmd.end();
++      });
++    };
++
++    if (auto expected = com_cast<ID3D11RenderTargetView>(pView)) {
+       auto rtv = static_cast<D3D11RenderTargetView *>(expected.ptr());
+-      // d3d11 spec: ClearView doesn’t support 3D textures.
+       if (rtv->texture()->textureType(rtv->viewId()) == WMTTextureType3D)
+         return;
+-      // check if rtv is fully cleared (which can be potentially optimized as a LoadActionClear)
+-      while (NumRects <= 1) {
+-        if (pRect) {
+-          if (pRect[0].top != 0 || pRect[0].left != 0)
+-            break;
+-          if (pRect[0].bottom < 0 || pRect[0].right < 0)
+-            break;
+-          if (uint32_t(pRect[0].right) != rtv->description().Width)
+-            break;
+-          if (uint32_t(pRect[0].bottom) != rtv->description().Height)
+-            break;
+-        }
++      if (covers_view(rtv->description().Width, rtv->description().Height))
+         return ClearRenderTargetView(rtv, Color);
+-      }
+-      InvalidateCurrentPass(true);
+-      EmitST([texture = rtv->texture(), view = rtv->viewId()](ArgumentEncodingContext &enc) {
+-        enc.clear_rt_cmd.begin(texture, view);
++      clear_render_rects(rtv->texture(), rtv->viewId());
++      return;
++    }
++
++    if (auto expected = com_cast<ID3D11DepthStencilView>(pView)) {
++      auto dsv = static_cast<D3D11DepthStencilView *>(expected.ptr());
++      if (DepthStencilPlanarFlags(dsv->texture()->pixelFormat(dsv->viewId())) != D3D11_CLEAR_DEPTH ||
++          (dsv->readonlyFlags() & D3D11_DSV_READ_ONLY_DEPTH))
++        return;
++      if (covers_view(dsv->description().Width, dsv->description().Height))
++        return ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, color[0], 0);
++      clear_render_rects(dsv->texture(), dsv->viewId());
++      return;
++    }
++
++    auto expected = com_cast<ID3D11UnorderedAccessView>(pView);
++    if (!expected)
++      return;
++    auto uav = static_cast<D3D11UnorderedAccessView *>(expected.ptr());
++    D3D11_UNORDERED_ACCESS_VIEW_DESC desc;
++    uav->GetDesc(&desc);
++    if (desc.ViewDimension == D3D11_UAV_DIMENSION_TEXTURE3D)
++      return;
++
++    InvalidateCurrentPass(true);
++    if (desc.ViewDimension == D3D11_UAV_DIMENSION_BUFFER) {
++      const auto slice = uav->bufferSlice();
++      const auto count = desc.Buffer.NumElements;
++      if (!count)
++        return;
++      // A structured view uses a 32-bit word for each component of an
++      // element. The view key also covers raw and ordinarily typed buffers.
++      const auto texels_per_element = slice.elementCount / count;
++      EmitST([=, buffer = uav->buffer(), view = uav->viewId()](ArgumentEncodingContext &enc) {
++        enc.clear_res_cmd.begin(color, buffer, view, slice.firstElement);
+       });
+-      for (unsigned i = 0; i < NumRects; i++) {
+-        auto rect = pRect[i];
+-        uint32_t rect_offset_x = std::max(rect.left, (LONG)0);
+-        uint32_t rect_offset_y = std::max(rect.top, (LONG)0);
+-        int32_t rect_width = rect.right - rect_offset_x;
+-        int32_t rect_height = rect.bottom - rect_offset_y;
+-        if (rect_height <= 0 || rect_width <= 0)
+-          continue;
++      for_each_rect(count, 1, [&](uint32_t x, uint32_t, uint32_t w, uint32_t) {
+         EmitOP([=](ArgumentEncodingContext &enc) {
+-          enc.clear_rt_cmd.clear(rect_offset_x, rect_offset_y, rect_width, rect_height, color);
++          enc.clear_res_cmd.clear(x * texels_per_element, 0, w * texels_per_element, 1);
+         });
+-      }
+-      EmitST([](ArgumentEncodingContext &enc) { 
+-        enc.clear_rt_cmd.end();
+       });
+-      return;
+-    }
+-
+-    while (auto expected = com_cast<ID3D11DepthStencilView>(pView)) {
+-      auto dsv = static_cast<D3D11DepthStencilView *>(expected.ptr());
+-      // d3d11 spec: ClearView doesn’t support 3D textures.
+-      if (dsv->texture()->textureType(dsv->viewId()) == WMTTextureType3D)
+-        return;
+-      // check if rtv is fully cleared (which can be potentially optimized as a LoadActionClear)
+-      while (NumRects <= 1) {
+-        if (pRect) {
+-          if (pRect[0].top != 0 || pRect[0].left != 0)
+-            break;
+-          if (pRect[0].bottom < 0 || pRect[0].right < 0)
+-            break;
+-          if (uint32_t(pRect[0].right) != dsv->description().Width)
+-            break;
+-          if (uint32_t(pRect[0].bottom) != dsv->description().Height)
+-            break;
+-        }
+-        return ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, color[0], 0);
+-      }
+-      InvalidateCurrentPass(true);
+-      EmitST([texture = dsv->texture(), view = dsv->viewId()](ArgumentEncodingContext &enc) {
+-        enc.clear_rt_cmd.begin(texture, view);
++    } else {
++      auto texture = uav->texture();
++      const auto view = uav->viewId();
++      EmitST([=](ArgumentEncodingContext &enc) {
++        enc.clear_res_cmd.begin(color, texture, view);
+       });
+-      for (unsigned i = 0; i < NumRects; i++) {
+-        auto rect = pRect[i];
+-        uint32_t rect_offset_x = std::max(rect.left, (LONG)0);
+-        uint32_t rect_offset_y = std::max(rect.top, (LONG)0);
+-        int32_t rect_width = rect.right - rect_offset_x;
+-        int32_t rect_height = rect.bottom - rect_offset_y;
+-        if (rect_height <= 0 || rect_width <= 0)
+-          continue;
++      for_each_rect(texture->width(view), texture->height(view),
++                    [&](uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+         EmitOP([=](ArgumentEncodingContext &enc) {
+-          enc.clear_rt_cmd.clear(rect_offset_x, rect_offset_y, rect_width, rect_height, color);
++          enc.clear_res_cmd.clear(x, y, w, h);
+         });
+-      }
+-      EmitST([](ArgumentEncodingContext &enc) { 
+-        enc.clear_rt_cmd.end();
+       });
+-      return;
+-    }
+-
+-    if (auto expected = com_cast<ID3D11UnorderedAccessView>(pView)) {
+-      InvalidateCurrentPass(true);
+-      auto uav = static_cast<D3D11UnorderedAccessView *>(expected.ptr());
+-      D3D11_UNORDERED_ACCESS_VIEW_DESC1 desc;
+-      uav->GetDesc1(&desc);
+-      if (desc.ViewDimension != D3D11_UAV_DIMENSION_BUFFER) {
+-        EmitST([=, texture = uav->texture(),
+-                view = uav->viewId()](ArgumentEncodingContext &enc) {
+-          enc.clear_res_cmd.begin(color, texture, view);
+-        });
+-      } else if (desc.Buffer.Flags & D3D11_BUFFER_UAV_FLAG_RAW) {
+-        EmitST([=, buffer = uav->buffer(),
+-                view = uav->viewId()](ArgumentEncodingContext &enc) {
+-          enc.clear_res_cmd.begin(color, buffer, view);
+-        });
+-      } else {
+-        EmitST([=, buffer = uav->buffer()](ArgumentEncodingContext &enc) {
+-          /* FIXME: raw buffer always considered unsigned integer? */
+-          enc.clear_res_cmd.begin(color, buffer, true);
+-        });
+-      }
+-      for (unsigned i = 0; i < NumRects; i++) {
+-        auto rect = pRect[i];
+-        uint32_t rect_offset_x = std::max(rect.left, (LONG)0);
+-        uint32_t rect_offset_y = std::max(rect.top, (LONG)0);
+-        int32_t rect_width = rect.right - rect_offset_x;
+-        int32_t rect_height = rect.bottom - rect_offset_y;
+-        if (rect_height <= 0 || rect_width <= 0)
+-          continue;
+-        EmitOP([=](ArgumentEncodingContext &enc) {
+-          enc.clear_res_cmd.clear(rect_offset_x, rect_offset_y, rect_width, rect_height);
+-        });
+-      }
+-      EmitST([](ArgumentEncodingContext &enc) { enc.clear_res_cmd.end(); });
+-      return;
+-    }
++    }
++    EmitST([](ArgumentEncodingContext &enc) {
++      enc.clear_res_cmd.end();
++    });
+   }
+ 
+   void
+--- a/src/dxmt/dxmt_command.hpp
++++ b/src/dxmt/dxmt_command.hpp
+@@ -224,7 +224,7 @@
+   WMT::Reference<WMT::Function> fs_clear_depth_;
+   WMT::Reference<WMT::DepthStencilState> depth_write_state_;
+   WMT::Reference<WMT::DepthStencilState> depth_readonly_state_;
+-  std::unordered_map<WMTPixelFormat, WMT::Reference<WMT::RenderPipelineState>> pso_cache_;
++  std::unordered_map<uint64_t, WMT::Reference<WMT::RenderPipelineState>> pso_cache_;
+   Rc<Texture> clearing_texture_;
+   TextureViewKey clearing_texture_view_;
+ };
+@@ -259,35 +259,35 @@
+   ClearResourceKernelContext(WMT::Device device, InternalCommandLibrary &lib, ArgumentEncodingContext &ctx);
+ 
+   void begin(const std::array<float, 4> &color, Rc<Texture> texture, TextureViewKey view);
+-  void begin(const std::array<float, 4> &color, Rc<Buffer> buffer, BufferViewKey view);
+-  void begin(const std::array<float, 4> &color, Rc<Buffer> buffer, bool raw_buffer_is_integer);
++  void begin(const std::array<float, 4> &color, Rc<Buffer> buffer, BufferViewKey view, uint32_t first_element);
+ 
+   void clear(uint32_t offset_x, uint32_t offset_y, uint32_t width, uint32_t height);
+ 
+   void end();
+ 
+ private:
+-  void setClearColor(const std::array<float, 4> &color, bool is_integer);
+-
+-  ArgumentEncodingContext &ctx_;
+-  WMT::Device device_;
+-  WMT::Reference<WMT::Function> cs_clear_buffer_uint_;
+-  WMT::Reference<WMT::Function> cs_clear_buffer_float_;
+-  WMT::Reference<WMT::Function> cs_clear_tbuffer_uint_;
+-  WMT::Reference<WMT::Function> cs_clear_tbuffer_float_;
+-  WMT::Reference<WMT::Function> cs_clear_texture2d_uint_;
+-  WMT::Reference<WMT::Function> cs_clear_texture2d_float_;
+-  WMT::Reference<WMT::Function> cs_clear_texture2d_array_uint_;
+-  WMT::Reference<WMT::Function> cs_clear_texture2d_array_float_;
++  enum class ClearValue : unsigned { Float, Uint, Sint };
++  ClearValue setClearColor(const std::array<float, 4> &color, WMTPixelFormat format);
++  WMT::ComputePipelineState getPipeline(
++      WMT::Reference<WMT::ComputePipelineState> &pipeline, const char *function_name);
++
++  ArgumentEncodingContext &ctx_;
++  WMT::Device device_;
++  WMT::Reference<WMT::Library> library_;
++  std::array<WMT::Reference<WMT::ComputePipelineState>, 3> cs_clear_tbuffer_;
++  std::array<WMT::Reference<WMT::ComputePipelineState>, 3> cs_clear_texture2d_;
++  std::array<WMT::Reference<WMT::ComputePipelineState>, 3> cs_clear_texture2d_array_;
+   Rc<Texture> clearing_texture_;
+   Rc<Buffer> clearing_buffer_;
+-  uint64_t clearing_view_ = 0; // type compatible with BufferViewKey
++  uint64_t clearing_view_ = 0;
++  uint32_t first_element_ = 0;
+   uint32_t dispatch_depth_ = 1;
+ 
+   struct DXMTClearMetadata {
+     union {
+       float color_f32[4];
+       uint32_t color_u32[4];
++      int32_t color_s32[4];
+     };
+     uint32_t offset[2];
+     uint32_t size[2];
+--- a/src/dxmt/dxmt_command.cpp
++++ b/src/dxmt/dxmt_command.cpp
+@@ -144,7 +144,8 @@
+   // enforce array render target for now
+   view = texture->checkViewUseArray(view, true);
+ 
+-  if (!pso_cache_.contains(format)) {
++  const auto cache_key = (uint64_t(format) << 32) | texture->sampleCount();
++  if (!pso_cache_.contains(cache_key)) {
+     WMTRenderPipelineInfo pipeline_info;
+     WMT::InitializeRenderPipelineInfo(pipeline_info);
+     pipeline_info.raster_sample_count = texture->sampleCount();
+@@ -169,10 +170,10 @@
+     if (pso == nullptr) {
+       ERR("Failed to create ClearRenderTarget PSO of format ", format, ": ", err.description().getUTF8String());
+     }
+-    pso_cache_.emplace(format, std::move(pso));
+-  }
+-
+-  WMT::RenderPipelineState pso = pso_cache_.at(format);
++    pso_cache_.emplace(cache_key, std::move(pso));
++  }
++
++  WMT::RenderPipelineState pso = pso_cache_.at(cache_key);
+ 
+   if (!pso)
+     return;
+@@ -485,98 +486,101 @@
+     WMT::Device device, InternalCommandLibrary &lib, ArgumentEncodingContext &ctx
+ ) :
+     ctx_(ctx),
+-    device_(device) {
+-  auto library = lib.getLibrary();
+-  cs_clear_buffer_uint_ = library.newFunction("cs_clear_buffer_uint");
+-  cs_clear_buffer_float_ = library.newFunction("cs_clear_buffer_float");
+-  cs_clear_tbuffer_uint_ = library.newFunction("cs_clear_tbuffer_uint");
+-  cs_clear_tbuffer_float_ = library.newFunction("cs_clear_tbuffer_float");
+-  cs_clear_texture2d_uint_ = library.newFunction("cs_clear_texture2d_uint");
+-  cs_clear_texture2d_float_ = library.newFunction("cs_clear_texture2d_float");
+-  cs_clear_texture2d_array_uint_ = library.newFunction("cs_clear_texture2d_array_uint");
+-  cs_clear_texture2d_array_float_ = library.newFunction("cs_clear_texture2d_array_float");
+-}
+-
+-void
+-ClearResourceKernelContext::setClearColor(const std::array<float, 4> &color, bool is_integer) {
+-  if (is_integer) {
+-    meta_temp_.color_f32[0] = uint32_t(std::max(color[0], 0.0f));
+-    meta_temp_.color_f32[1] = uint32_t(std::max(color[1], 0.0f));
+-    meta_temp_.color_f32[2] = uint32_t(std::max(color[2], 0.0f));
+-    meta_temp_.color_f32[3] = uint32_t(std::max(color[3], 0.0f));
+-  } else {
+-    meta_temp_.color_f32[0] = color[0];
+-    meta_temp_.color_f32[1] = color[1];
+-    meta_temp_.color_f32[2] = color[2];
+-    meta_temp_.color_f32[3] = color[3];
+-  }
+-};
++    device_(device),
++    library_(lib.getLibrary()) {}
++
++WMT::ComputePipelineState
++ClearResourceKernelContext::getPipeline(
++    WMT::Reference<WMT::ComputePipelineState> &pipeline, const char *function_name
++) {
++  if (!pipeline) {
++    auto function = library_.newFunction(function_name);
++    if (!function) {
++      ERR("D3D11 ClearView missing Metal function ", function_name);
++      return {};
++    }
++    WMT::Reference<WMT::Error> error;
++    pipeline = device_.newComputePipelineState(function, error);
++    if (!pipeline)
++      ERR("D3D11 ClearView failed to prepare Metal pipeline ", function_name);
++  }
++  return pipeline;
++}
++
++ClearResourceKernelContext::ClearValue
++ClearResourceKernelContext::setClearColor(const std::array<float, 4> &color, WMTPixelFormat format) {
++  WMTClearColor clamped{color[0], color[1], color[2], color[3]};
++  SanitizeRTVClearColor(format, clamped);
++  const std::array<double, 4> channels{clamped.r, clamped.g, clamped.b, clamped.a};
++  if (!IsIntegerFormat(format)) {
++    for (unsigned i = 0; i < channels.size(); ++i)
++      meta_temp_.color_f32[i] = float(channels[i]);
++    return ClearValue::Float;
++  }
++  if (MTLGetUnsignedIntegerFormat(format) == format) {
++    for (unsigned i = 0; i < channels.size(); ++i)
++      meta_temp_.color_u32[i] = uint32_t(channels[i]);
++    return ClearValue::Uint;
++  }
++  for (unsigned i = 0; i < channels.size(); ++i)
++    meta_temp_.color_s32[i] = int32_t(channels[i]);
++  return ClearValue::Sint;
++}
+ 
+ void
+ ClearResourceKernelContext::begin(const std::array<float, 4> &color, Rc<Texture> texture, TextureViewKey view) {
+-
+-  clearing_texture_ = texture;
+-  clearing_view_ = 0;
+-  ctx_.startComputePass(0);
+-
+-  bool is_integer = IsIntegerFormat(texture->pixelFormat(view));
+-
+-  setClearColor(color, is_integer);
+-
+   bool is_array = false;
+   switch (texture->textureType(view)) {
+   case WMTTextureType1DArray:
+   case WMTTextureType2DArray:
+     is_array = true;
+-    dispatch_depth_ = texture->arrayLength(view);
+     break;
+-  case WMTTextureTypeCube:
+-  case WMTTextureTypeCubeArray:
+-  case WMTTextureType3D:
+-  case WMTTextureType2DMultisample:
+-  case WMTTextureType2DMultisampleArray:
+-    // not a valid clear target
+-    return;
++  case WMTTextureType1D:
++  case WMTTextureType2D:
++    break;
+   default:
+-    break;
+-  }
+-
++    return;
++  }
++
++  constexpr const char *texture_functions[] = {
++      "cs_clear_texture2d_float", "cs_clear_texture2d_uint", "cs_clear_texture2d_sint",
++  };
++  constexpr const char *array_functions[] = {
++      "cs_clear_texture2d_array_float", "cs_clear_texture2d_array_uint", "cs_clear_texture2d_array_sint",
++  };
++  const auto kind = unsigned(setClearColor(color, texture->pixelFormat(view)));
++  auto pipeline = is_array ? getPipeline(cs_clear_texture2d_array_[kind], array_functions[kind])
++                           : getPipeline(cs_clear_texture2d_[kind], texture_functions[kind]);
++  if (!pipeline)
++    return;
++  clearing_texture_ = texture;
++  clearing_view_ = view;
++  dispatch_depth_ = is_array ? texture->arrayLength(view) : 1;
++  ctx_.startComputePass(0);
+   auto &setpso = ctx_.encodeComputeCommand<wmtcmd_compute_setpso>();
+   setpso.type = WMTComputeCommandSetPSO;
+-  setpso.pso = is_integer ? (is_array ? cs_clear_texture2d_array_uint_ : cs_clear_texture2d_uint_)
+-                          : (is_array ? cs_clear_texture2d_array_float_ : cs_clear_texture2d_float_);
++  setpso.pso = pipeline;
+   setpso.threadgroup_size = {32, 1, 1};
+ }
+ 
+ void
+-ClearResourceKernelContext::begin(const std::array<float, 4> &color, Rc<Buffer> buffer, BufferViewKey view) {
+-
++ClearResourceKernelContext::begin(
++    const std::array<float, 4> &color, Rc<Buffer> buffer, BufferViewKey view, uint32_t first_element
++) {
++  constexpr const char *functions[] = {
++      "cs_clear_tbuffer_float", "cs_clear_tbuffer_uint", "cs_clear_tbuffer_sint",
++  };
++  const auto kind = unsigned(setClearColor(color, buffer->pixelFormat(view)));
++  auto pipeline = getPipeline(cs_clear_tbuffer_[kind], functions[kind]);
++  if (!pipeline)
++    return;
+   clearing_buffer_ = buffer;
+   clearing_view_ = view;
++  first_element_ = first_element;
+   ctx_.startComputePass(0);
+-
+-  bool is_integer = IsIntegerFormat(buffer->pixelFormat(view));
+-
+-  setClearColor(color, is_integer);
+-
+   auto &setpso = ctx_.encodeComputeCommand<wmtcmd_compute_setpso>();
+   setpso.type = WMTComputeCommandSetPSO;
+-  setpso.pso = is_integer ? cs_clear_tbuffer_uint_ : cs_clear_tbuffer_float_;
+-  setpso.threadgroup_size = {32, 1, 1};
+-}
+-
+-void
+-ClearResourceKernelContext::begin(const std::array<float, 4> &color, Rc<Buffer> buffer, bool raw_buffer_is_integer) {
+-
+-  clearing_buffer_ = buffer;
+-  clearing_view_ = 0;
+-  ctx_.startComputePass(0);
+-
+-  setClearColor(color, raw_buffer_is_integer);
+-
+-  auto &setpso = ctx_.encodeComputeCommand<wmtcmd_compute_setpso>();
+-  setpso.type = WMTComputeCommandSetPSO;
+-  setpso.pso = raw_buffer_is_integer ? cs_clear_buffer_uint_ : cs_clear_buffer_float_;
++  setpso.pso = pipeline;
+   setpso.threadgroup_size = {32, 1, 1};
+ }
+ 
+@@ -594,22 +598,12 @@
+     settex.texture = dst_.texture;
+     settex.index = 0;
+   } else if (clearing_buffer_) {
+-    if (clearing_view_) {
+-      auto [dst_, dst_sub_offset] = ctx_.access(clearing_buffer_, clearing_view_, ResourceAccess::Write);
+-      auto &settexbuf = ctx_.encodeComputeCommand<wmtcmd_compute_settexture>();
+-      settexbuf.type = WMTComputeCommandSetTexture;
+-      settexbuf.texture = dst_.texture;
+-      settexbuf.index = 0;
+-      meta_temp_.offset[0] += dst_sub_offset;
+-    } else {
+-      auto [dst_, dst_sub_offset] = ctx_.access(clearing_buffer_, offset_x, width, ResourceAccess::Write);
+-      auto &setbuf = ctx_.encodeComputeCommand<wmtcmd_compute_setbuffer>();
+-      setbuf.type = WMTComputeCommandSetBuffer;
+-      setbuf.buffer = dst_->buffer();
+-      setbuf.index = 0;
+-      setbuf.offset = 0;
+-      meta_temp_.offset[0] += dst_sub_offset;
+-    }
++    auto [dst_, dst_sub_offset] = ctx_.access(clearing_buffer_, BufferViewKey(clearing_view_), ResourceAccess::Write);
++    auto &settexbuf = ctx_.encodeComputeCommand<wmtcmd_compute_settexture>();
++    settexbuf.type = WMTComputeCommandSetTexture;
++    settexbuf.texture = dst_.texture;
++    settexbuf.index = 0;
++    meta_temp_.offset[0] += first_element_ + dst_sub_offset;
+   } else {
+     return;
+   }
+@@ -635,6 +629,7 @@
+   clearing_texture_ = nullptr;
+   clearing_buffer_ = nullptr;
+   clearing_view_ = 0;
++  first_element_ = 0;
+   dispatch_depth_ = 1;
+ };
+ 
+--- a/src/dxmt/dxmt_command.metal
++++ b/src/dxmt/dxmt_command.metal
+@@ -545,6 +545,12 @@
+   uint2 size;
+ };
+ 
++struct DXMTClearSintMetadata {
++  int4 value;
++  uint2 offset;
++  uint2 size;
++};
++
+ [[kernel]] void cs_clear_texture2d_float(
+     texture2d<float, access::write> tex [[texture(0)]],
+     constant DXMTClearFloatMetadata& meta [[buffer(1)]],
+@@ -569,6 +575,14 @@
+   tex.write(meta.value, meta.offset + pos);
+ }
+ 
++[[kernel]] void cs_clear_texture2d_sint(
++    texture2d<int, access::write> tex [[texture(0)]],
++    constant DXMTClearSintMetadata& meta [[buffer(1)]],
++    uint2 pos [[thread_position_in_grid]]
++) {
++  tex.write(meta.value, meta.offset + pos);
++}
++
+ [[kernel]] void cs_clear_texture2d_array_uint(
+     texture2d_array<uint, access::write> tex [[texture(0)]],
+     constant DXMTClearUintMetadata& meta [[buffer(1)]],
+@@ -577,6 +591,14 @@
+   tex.write(meta.value, meta.offset + pos.xy, pos.z);
+ }
+ 
++[[kernel]] void cs_clear_texture2d_array_sint(
++    texture2d_array<int, access::write> tex [[texture(0)]],
++    constant DXMTClearSintMetadata& meta [[buffer(1)]],
++    uint3 pos [[thread_position_in_grid]]
++) {
++  tex.write(meta.value, meta.offset + pos.xy, pos.z);
++}
++
+ [[kernel]] void cs_clear_tbuffer_float(
+     texture_buffer<float, access::write> tex [[texture(0)]],
+     constant DXMTClearFloatMetadata& meta [[buffer(1)]],
+@@ -593,20 +615,12 @@
+   tex.write(meta.value, meta.offset.x + pos);
+ }
+ 
+-[[kernel]] void cs_clear_buffer_float(
+-    device float* buffer [[buffer(0)]],
+-    constant DXMTClearFloatMetadata& meta [[buffer(1)]],
++[[kernel]] void cs_clear_tbuffer_sint(
++    texture_buffer<int, access::write> tex [[texture(0)]],
++    constant DXMTClearSintMetadata& meta [[buffer(1)]],
+     uint pos [[thread_position_in_grid]]
+ ) {
+-  buffer[meta.offset.x + pos] = meta.value.x;
+-}
+-
+-[[kernel]] void cs_clear_buffer_uint(
+-    device uint* buffer [[buffer(0)]],
+-    constant DXMTClearUintMetadata& meta [[buffer(1)]],
+-    uint pos [[thread_position_in_grid]]
+-) {
+-  buffer[meta.offset.x + pos] = meta.value.x;
++  tex.write(meta.value, meta.offset.x + pos);
+ }
+ 
+ [[kernel]] void cs_downscale_dilated_mv(
+--- a/src/dxmt/dxmt_format.cpp
++++ b/src/dxmt/dxmt_format.cpp
+@@ -1450,6 +1450,12 @@
+     color.b = ClampFloatRTVClearColor(color.b, kHalfMin, kHalfMax);
+     color.a = ClampFloatRTVClearColor(color.a, kHalfMin, kHalfMax);
+     break;
++  case WMTPixelFormatRGB10A2Uint:
++    color.r = ClampIntegerRTVClearColor(color.r, 0, 1023);
++    color.g = ClampIntegerRTVClearColor(color.g, 0, 1023);
++    color.b = ClampIntegerRTVClearColor(color.b, 0, 1023);
++    color.a = ClampIntegerRTVClearColor(color.a, 0, 3);
++    break;
+   case WMTPixelFormatR8Uint:
+   case WMTPixelFormatRG8Uint:
+   case WMTPixelFormatRGBA8Uint:

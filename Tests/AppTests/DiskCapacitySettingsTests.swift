@@ -134,6 +134,27 @@ import VMStorage
     #expect(original.diskBytes == 64 * gibibyte)
   }
 
+  @Test func quickAdditionsOfferExactIncreasesWithinTheDiskLimit() throws {
+    let cases: [(UInt64, [UInt64])] = [
+      (120 * gibibyte, [10, 25, 50]),
+      (2030 * gibibyte, [10]),
+      (2045 * gibibyte, [3]),
+      (2048 * gibibyte, []),
+      (2048 * gibibyte - 512, []),
+    ]
+    for (bytes, additions) in cases {
+      let configuration = VMConfiguration(
+        name: "Draft", guest: .windows11, backend: .qemuHVF, diskBytes: bytes)
+      let draft = DiskCapacityDraft(configuration: configuration)
+      #expect(draft.quickAdditionsGiB == additions)
+      #expect(throws: VMError.self) { try draft.prepared() }
+      for addition in additions {
+        draft.capacityGiBText = String(draft.currentWholeGiB + addition)
+        #expect(try draft.prepared() == bytes + addition * gibibyte)
+      }
+    }
+  }
+
   @Test func cancellationBlocksOtherActionsAndWritesNothing() async throws {
     let (root, original) = try await fixture()
     defer { try? FileManager.default.removeItem(at: root) }

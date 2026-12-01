@@ -1,0 +1,142 @@
+--- a/src/d3d12/d3d12_pipeline_compute.cpp
++++ b/src/d3d12/d3d12_pipeline_compute.cpp
+@@ -1,8 +1,48 @@
+ // SPDX-License-Identifier: LGPL-2.1-or-later
+ #include "d3d12_pageable.hpp"
+ #include "com/com_pointer.hpp"
++#if defined(DXMT_NATIVE) && defined(__APPLE__)
++#include "DXBCParser/BlobContainer.h"
++#include <cstdlib>
++#include <dlfcn.h>
++#include <memory>
++#endif
+ 
+ namespace dxmt {
++
++#if defined(DXMT_NATIVE) && defined(__APPLE__)
++namespace {
++
++using CompileDXILCompute = int (*)(const void *, size_t, const void *, size_t, const char *,
++                                   void **, size_t *, uint32_t *, char *, size_t);
++
++bool hasDXIL(const D3D12_SHADER_BYTECODE &code) {
++  if (code.BytecodeLength > UINT32_MAX)
++    return false;
++  microsoft::CDXBCParser container;
++  if (container.ReadDXBC(code.pShaderBytecode, UINT32(code.BytecodeLength)) != S_OK)
++    return false;
++  constexpr auto dxil = static_cast<microsoft::DXBCFourCC>(0x4c495844u);
++  return container.FindNextMatchingBlob(dxil, 0) != DXBC_BLOB_NOT_FOUND;
++}
++
++CompileDXILCompute nativeDXILComputeCompiler() {
++  // The optional provider is loaded beside the native D3D12 library. Its
++  // hidden translator symbols keep the two AIR converter versions independent.
++  static const auto compile = [] {
++    auto provider = dlopen("@loader_path/libairconv-dxil.dylib", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
++    if (!provider)
++      return static_cast<CompileDXILCompute>(nullptr);
++    auto symbol = reinterpret_cast<CompileDXILCompute>(dlsym(provider, "mvo_compile_dxil_compute"));
++    if (!symbol)
++      dlclose(provider);
++    return symbol;
++  }();
++  return compile;
++}
++
++} // namespace
++#endif
+ 
+ class MTLD3D12ComputePipelineStateImpl : public MTLD3D12Pageable<MTLD3D12ComputePipelineState> {
+ public:
+@@ -26,18 +66,33 @@
+       }
+     } translation;
+ 
+-    MTL_SHADER_REFLECTION reflection{};
+     const auto &code = description.CS;
+-    if (SM50Initialize(code.pShaderBytecode, code.BytecodeLength, &translation.shader, &reflection, &translation.error)) {
+-      ERR("Failed to parse compute shader: ", SM50GetErrorMessageString(translation.error));
+-      return E_INVALIDARG;
++    constexpr auto validGroup = [](const uint32_t group[3]) {
++      return group[0] && group[1] && group[2] && group[0] <= 1024 && group[1] <= 1024 &&
++        group[2] <= 64 && uint64_t(group[0]) * group[1] * group[2] <= 1024;
++    };
++    uint32_t group[3]{};
++    void *metalBytes = nullptr;
++    size_t metalSize = 0;
++#if defined(DXMT_NATIVE) && defined(__APPLE__)
++    std::unique_ptr<void, decltype(&std::free)> dxilMetal(nullptr, std::free);
++    auto isDXIL = hasDXIL(code);
++    if (isDXIL && !nativeDXILComputeCompiler())
++      return E_NOTIMPL;
++    if (!isDXIL)
++#endif
++    {
++      MTL_SHADER_REFLECTION reflection{};
++      if (SM50Initialize(code.pShaderBytecode, code.BytecodeLength, &translation.shader, &reflection, &translation.error)) {
++        if (translation.error)
++          ERR("Failed to parse compute shader: ", SM50GetErrorMessageString(translation.error));
++        return E_INVALIDARG;
++      }
++      for (unsigned axis = 0; axis < 3; axis++)
++        group[axis] = reflection.ThreadgroupSize[axis];
++      if (!validGroup(group))
++        return E_INVALIDARG;
+     }
+-    const auto &group = reflection.ThreadgroupSize;
+-    constexpr UINT threadLimit = 1024;
+-    constexpr UINT depthLimit = 64;
+-    if (!group[0] || !group[1] || !group[2] || group[0] > threadLimit || group[1] > threadLimit ||
+-        group[2] > depthLimit || uint64_t(group[0]) * group[1] * group[2] > threadLimit)
+-      return E_INVALIDARG;
+ 
+     Com<ID3D12RootSignature> embedded;
+     auto signature = description.pRootSignature;
+@@ -51,17 +106,39 @@
+     SM50_SHADER_ROOT_SIGNATURE_DATA root{};
+     root.type = SM50_SHADER_ROOT_SIGNATURE;
+     root.bytecode_length = static_cast<MTLD3D12RootSignature *>(signature)->GetBlob(&root.bytecode);
+-    if (SM50Compile(translation.shader, reinterpret_cast<SM50_SHADER_COMPILATION_ARGUMENT_DATA *>(&root), "cs_main",
+-                    &translation.bitcode, &translation.error)) {
+-      ERR("Failed to compile compute shader: ", SM50GetErrorMessageString(translation.error));
+-      return E_FAIL;
++#if defined(DXMT_NATIVE) && defined(__APPLE__)
++    if (isDXIL) {
++      void *output = nullptr;
++      char diagnostic[512]{};
++      auto compile = nativeDXILComputeCompiler();
++      const int result = compile(code.pShaderBytecode, code.BytecodeLength, root.bytecode, root.bytecode_length,
++                                 "cs_main", &output, &metalSize, group, diagnostic, sizeof(diagnostic));
++      dxilMetal.reset(output);
++      if (result != 0) {
++        ERR("Failed to translate DXIL compute shader: ", diagnostic);
++        return result == 1 ? E_INVALIDARG : result == 3 ? E_OUTOFMEMORY : E_FAIL;
++      }
++      if (!validGroup(group) || !output || !metalSize)
++        return E_FAIL;
++      metalBytes = output;
++    } else
++#endif
++    {
++      if (SM50Compile(translation.shader, reinterpret_cast<SM50_SHADER_COMPILATION_ARGUMENT_DATA *>(&root), "cs_main",
++                      &translation.bitcode, &translation.error)) {
++        if (translation.error)
++          ERR("Failed to compile compute shader: ", SM50GetErrorMessageString(translation.error));
++        return E_FAIL;
++      }
++      SM50_COMPILED_BITCODE bitcode{};
++      SM50GetCompiledBitcode(translation.bitcode, &bitcode);
++      metalBytes = bitcode.Data;
++      metalSize = bitcode.Size;
+     }
+ 
+     auto metal = device_->GetMTLDevice();
+     WMT::Reference<WMT::Error> error;
+-    SM50_COMPILED_BITCODE bitcode{};
+-    SM50GetCompiledBitcode(translation.bitcode, &bitcode);
+-    auto library = metal.newLibrary(WMT::MakeDispatchData(bitcode.Data, bitcode.Size), error);
++    auto library = metal.newLibrary(WMT::MakeDispatchData(metalBytes, metalSize), error);
+     if (!library) {
+       ERR("Failed to load compute shader: ", error.description().getUTF8String());
+       return E_FAIL;

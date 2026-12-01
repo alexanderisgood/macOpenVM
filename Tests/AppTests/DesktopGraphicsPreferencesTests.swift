@@ -36,13 +36,15 @@ import VMCore
     let memory = MemoryWindowsGraphicsPreferences()
     let (first, firstOwner) = try await selected(fixture, memory: memory)
     defer { first.window = nil }
+    var settings = choice()
+    settings.gpuMemory = .eightGiB
     try showEditor(first)
-    first.saveGraphicsSettings(choice())
+    first.saveGraphicsSettings(settings)
     try await settle(first)
-    #expect(first.windowsGraphicsSettings == choice() && memory.writes == 1)
+    #expect(first.windowsGraphicsSettings == settings && memory.writes == 1)
     let (reopened, secondOwner) = try await selected(fixture, memory: memory)
     defer { reopened.window = nil }
-    #expect(reopened.windowsGraphicsSettings == choice())
+    #expect(reopened.windowsGraphicsSettings == settings)
     #expect(reopened.graphicsPreferencesWarning == nil && !reopened.editingGraphics)
     #expect(memory.writes == 1)
     try unchanged(fixture, session: first, owner: firstOwner)

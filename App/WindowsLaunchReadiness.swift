@@ -28,7 +28,7 @@ enum WindowsLaunchReadiness: Equatable, Sendable {
     var message: String {
       switch self {
       case .unsupportedHost:
-        "This development runtime requires Apple silicon and macOS \(WindowsLaunchReadiness.minimumHostMajorVersion) or later. Use a Mac that meets these requirements."
+        "This Windows runtime requires Apple silicon and macOS \(WindowsLaunchReadiness.minimumHostMajorVersion) or later."
       case .unsupportedConfiguration:
         "Choose a Windows 11 ARM64 VM that uses the reviewed QEMU runtime and EFI boot. This check does not convert an existing VM."
       case .bundledWorkerUnavailable:
@@ -43,7 +43,8 @@ enum WindowsLaunchReadiness: Equatable, Sendable {
     }
   }
 
-  static let minimumHostMajorVersion = ReviewedQemuCreationResources.minimumHostMajorVersion
+  static let minimumHostMajorVersion = ReviewedQemuCreationResources.advertisedHostMajorVersion(
+    in: .main)
 
   static func supportsHost(architecture: GuestArchitecture, majorVersion: Int) -> Bool {
     architecture == .arm64 && majorVersion >= minimumHostMajorVersion

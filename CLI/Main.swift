@@ -44,6 +44,36 @@ import VMStorage
       }.value
       try output(StorageCapacityCLIObservation(availableBytes: available))
     case "windows-readiness": try QemuPlan.windowsReadiness()
+    case "secure-boot-status":
+      let folder = try directory(options)
+      let configuration = try await readConfiguration(in: folder, files: VMFiles())
+      let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent()
+      let defaultsURL = options["secure-boot-defaults"].map { URL(fileURLWithPath: $0) }
+      let resources = try QemuRegisteredCatalog.secureBootCreationResources(
+        projectRoot: project, defaultsURL: defaultsURL)
+      let status = QemuWindowsSecureBootEnrollment.inspect(
+        configuration: configuration, in: folder, resources: resources)
+      try output(
+        SecureBootStatusCLIObservation(
+          vmID: configuration.id, status: status.rawValue,
+          secureBootEnabled: status == .enabled,
+          canEnable: status == .disabledCanEnable))
+    case "enable-secure-boot":
+      let folder = try directory(options)
+      let configuration = try await readConfiguration(in: folder, files: VMFiles())
+      let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent()
+      let defaultsURL = options["secure-boot-defaults"].map { URL(fileURLWithPath: $0) }
+      let resources = try QemuRegisteredCatalog.secureBootCreationResources(
+        projectRoot: project, defaultsURL: defaultsURL)
+      let result = try await QemuWindowsSecureBootEnrollment.enable(
+        configuration: configuration, in: folder, resources: resources)
+      try output(result)
+    case "windows-runtime-build-inputs":
+      let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent()
+      try output(WindowsRuntimeBuildInputs.reviewed(projectRoot: project))
     case "verify-agent-package-lab":
       guard let issuer = options["issuer"] else {
         throw bad("Provide the independently approved issuer fingerprint.")
@@ -533,10 +563,18 @@ import VMStorage
       guard options["cpus"] != nil, options["memory-mib"] != nil else {
         throw bad("Provide both --cpus and --memory-mib for the stopped VM.")
       }
+      let nested = try options["nested-virtualization"].map { value in
+        switch value {
+        case "on": return true
+        case "off": return false
+        default: throw bad("Use --nested-virtualization on or off.")
+        }
+      }
       try output(
         await HardwareSettings().update(
           in: directory(options), cpuCount: integer(options, "cpus", fallback: 2),
-          memoryBytes: bytes(options, "memory-mib", multiplier: 1_048_576, fallback: 4096)))
+          memoryBytes: bytes(options, "memory-mib", multiplier: 1_048_576, fallback: 4096),
+          nestedVirtualization: nested))
     case "clone":
       guard let target = options["destination"], target.hasPrefix("/"), !target.contains("\0"),
         let name = options["name"]
@@ -755,7 +793,7 @@ import VMStorage
       "agent-attempts", "name", "media", "guest",
       "support-media", "kernel", "initrd",
       "kernel-arguments", "cpus",
-      "memory-mib",
+      "memory-mib", "secure-boot-defaults", "nested-virtualization",
       "target-x", "target-y", "target-width", "target-height",
       "disk-gib", "network", "seconds", "first-exit", "action", "expected-frame", "x", "y", "key",
     ]
@@ -773,7 +811,10 @@ import VMStorage
   }
   static func validateOptions(_ options: [String: String], command: String) throws {
     let accepted: [String: Set<String>] = [
-      "probe": [], "windows-readiness": [], "storage-capacity": ["directory"],
+      "probe": [], "windows-readiness": [], "windows-runtime-build-inputs": [],
+      "secure-boot-status": ["directory", "secure-boot-defaults"],
+      "enable-secure-boot": ["directory", "secure-boot-defaults"],
+      "storage-capacity": ["directory"],
       "inspect-interrupted-windows": ["directory", "expected-vm", "expected-session", "run-name"],
       "recover-interrupted-windows": [
         "directory", "expected-vm", "expected-session", "run-name", "expected-metadata-sha256",
@@ -841,7 +882,7 @@ import VMStorage
       ],
       "set-linux-boot-arguments": ["directory", "kernel-arguments"],
       "set-linux-kernel-boot": ["directory", "kernel", "initrd", "kernel-arguments"],
-      "set-hardware": ["directory", "cpus", "memory-mib"],
+      "set-hardware": ["directory", "cpus", "memory-mib", "nested-virtualization"],
       "set-network": ["directory", "network"],
       "run": ["directory", "seconds"],
       "run-agent-transport-lab": ["directory", "seconds", "socket", "agent-attempts"],
@@ -944,7 +985,7 @@ import VMStorage
       recover-interrupted-windows --directory /VM-directory --expected-vm UUID --expected-session UUID --run-name run-HEX32 --expected-metadata-sha256 HEX64 --reboot-evidence /private/reboot.json --process-evidence /private/processes.txt --acknowledge-host-reboot observed-reboot-and-reviewed-processes (explicit operator recovery; old facts archived, new failed transaction; ambiguous failure retains custody and this process refuses exit)
       recover-abandoned-windows-owner --directory /VM-directory --expected-vm UUID --expected-session UUID --run-name run-HEX32 --expected-metadata-sha256 HEX64 --owner-exit-evidence /private/owner-exit.txt --no-other-runtime-evidence /private/processes.txt --acknowledge-owner-exit reviewed-owner-exit-and-no-other-runtime (explicit operator owner-exit review, including same boot; no reboot, old reaping or guest shutdown proof; old facts archived, new failed transaction; ambiguous failure retains custody and this process refuses exit)
       set-linux-boot-arguments --directory /VM-directory --kernel-arguments 'arguments' (stopped direct-kernel Linux only)
-      set-hardware --directory /VM-directory --cpus 4 --memory-mib 8192 (stopped VM; applies at next start)
+      set-hardware --directory /VM-directory --cpus 4 --memory-mib 8192 [--nested-virtualization on|off] (stopped VM; applies at next start)
       set-network --directory /VM-directory --network disconnected|shared (stopped VM; shared native Linux or reviewed experimental Windows ARM64; applies at next start)
       set-linux-kernel-boot --directory /VM-directory --kernel /image --initrd /initramfs --kernel-arguments 'arguments' (stopped paired image selection only)
       grow-disk --directory /VM-directory --disk-gib larger-size (offline raw capacity only)
@@ -966,7 +1007,7 @@ import VMStorage
       export-diagnostics --output /new/support.json [--directory /VM.macopenvm] (local structured report; no raw logs or automatic upload)
       create --directory /new/VM.macopenvm --media /ARM64.iso [--name NAME]
       storage-capacity --directory /existing/destination (read-only available host bytes; no reservation or installation-fit guarantee)
-      create --guest windows11-arm64 --directory /new/Windows.macopenvm --media /Windows11_ARM64.iso [--name NAME] (experimental reviewed macOS 27 offline profile; creates files only)
+      create --guest windows11-arm64 --directory /new/Windows.macopenvm --media /Windows11_ARM64.iso [--name NAME] (reviewed offline runtime; creates files only)
         [--cpus 2 --memory-mib 4096 --disk-gib 32 --network disconnected]
         [--support-media /support-data.iso] (one additional guest-read-only image; no setup/readiness claim)
         Or --kernel /kernel --initrd /initrd --kernel-arguments 'console=hvc0 ...'
@@ -982,6 +1023,9 @@ import VMStorage
       run-agent-transport-lab --directory /new/agent-guest-UUID/Agent.macopenvm --socket /private/tmp/mvo-agent-tls-UUID/relay.sock [--seconds 300] (fresh offline native fixture, one bounded ciphertext connection; no agent authentication inferred)
         Interactive control keys, including Ctrl-C, go to the guest. Terminal mode is restored on exit.
       windows-readiness (reports unresolved compliant-platform prerequisites)
+      secure-boot-status --directory /VM.macopenvm [--secure-boot-defaults /path/windows-secure-boot.json] (read-only Windows UEFI Secure Boot status)
+      enable-secure-boot --directory /VM.macopenvm [--secure-boot-defaults /path/windows-secure-boot.json] (stopped Windows VM; enrolls pinned Microsoft ARM64 defaults while preserving existing UEFI variables)
+      windows-runtime-build-inputs (verify and list development inputs for runtime packaging)
       qemu-lab --directory /new/private/EFI-fixture (explicit pinned diskless lifecycle test only)
       qemu-worker-lab --directory /new/private/EFI-fixture (separate diskless worker; private regular stdio required)
       qemu-display-worker-lab --directory /new/private/EFI-fixture (new original RAMFB/USB/VNC worker; private stdio)
@@ -1028,4 +1072,15 @@ private struct StorageCapacityCLIObservation: Encodable {
   let readOnly = true
   let spaceReserved = false
   let installationFitVerified = false
+}
+
+/// Read-only Secure Boot status for a saved Windows 11 ARM64 VM.
+private struct SecureBootStatusCLIObservation: Encodable {
+  let schemaVersion = 1
+  let scope = "macopenvm-windows-secure-boot-status"
+  let vmID: UUID
+  let status: String
+  let secureBootEnabled: Bool
+  let canEnable: Bool
+  let readOnly = true
 }

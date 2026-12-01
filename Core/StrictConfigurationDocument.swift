@@ -84,11 +84,11 @@ package struct StrictConfigurationDocument: Sendable {
     return object
   }
 
-  private static let knownFields: Set<String> = [
+  fileprivate static let knownFields: Set<String> = [
     "schemaVersion", "id", "name", "guest", "architecture", "backend", "cpuCount", "memoryBytes",
     "diskBytes", "diskFile", "boot", "installationMedia", "supportMedia", "kernel",
     "initialRamdisk",
-    "kernelArguments", "network", "macAddress",
+    "kernelArguments", "network", "macAddress", "nestedVirtualization",
   ]
 
   fileprivate static func invalid() -> VMError {
@@ -124,7 +124,8 @@ private struct ConfigurationFieldParser {
         do { key = try JSONDecoder().decode(String.self, from: Data(bytes[keySpan])) } catch {
           throw StrictConfigurationDocument.invalid()
         }
-        guard fields[key] == nil, fields.count < 18 else {
+        guard fields[key] == nil, fields.count < StrictConfigurationDocument.knownFields.count
+        else {
           throw StrictConfigurationDocument.invalid()
         }
         try consume(0x3a)

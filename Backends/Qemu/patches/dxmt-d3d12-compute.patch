@@ -1,0 +1,678 @@
+--- a/src/airconv/dxbc_converter.cpp
++++ b/src/airconv/dxbc_converter.cpp
+@@ -440,6 +440,8 @@
+                                    rootsig->bytecode_length
+                                )
+                              : setup_binding_table2(shader_info, func_signature, module);
++  if (!binding_map)
++    return llvm::createStringError(llvm::inconvertibleErrorCode(), "Unable to bind the compute root signature");
+   setup_tgsm(shader_info, resource_map, types, module);
+ 
+   auto [function, function_metadata] =
+--- a/src/d3d12/d3d12_command_allocator.cpp
++++ b/src/d3d12/d3d12_command_allocator.cpp
+@@ -115,6 +115,9 @@
+       case EncoderType::Render:
+         reinterpret_cast<RenderEncoderData *>(next)->~RenderEncoderData();
+         break;
++      case EncoderType::Compute:
++        reinterpret_cast<ComputeEncoderData *>(next)->~ComputeEncoderData();
++        break;
+       case EncoderType::Blit:
+         reinterpret_cast<BlitEncoderData *>(next)->~BlitEncoderData();
+         break;
+@@ -123,8 +126,10 @@
+     }
+   }
+   encoder_lists_.clear();
++  recorded_compute_pipelines_.clear();
++  recorded_compute_samplers_.clear();
+ 
+   return Initialize();
+ };
+ 
+-}; // namespace dxmt
+\ No newline at end of file
++}; // namespace dxmt
+--- a/src/d3d12/d3d12_command_allocator.hpp
++++ b/src/d3d12/d3d12_command_allocator.hpp
+@@ -19,6 +19,8 @@
+ #pragma once
+ 
+ #include "d3d12_pageable.hpp"
++#include "com/com_pointer.hpp"
++#include <vector>
+ 
+ namespace dxmt {
+ 
+@@ -55,6 +57,8 @@
+   size_t encoder_count_;
+ 
+   small_vector<EncoderData, 64> encoder_lists_;
++  std::vector<WMT::Reference<WMT::ComputePipelineState>> recorded_compute_pipelines_;
++  std::vector<Com<MTLD3D12RootSignature, false>> recorded_compute_samplers_;
+ 
+ public:
+   MTLD3D12CommandAllocatorImpl(MTLD3D12Device *pDevice, D3D12_COMMAND_LIST_TYPE Type);
+@@ -149,6 +153,28 @@
+ 
+   template <typename cmd_struct>
+   cmd_struct &
++  EncodeComputeCommand() {
++    assert(encoder_current->type == EncoderType::Compute);
++    auto encoder = static_cast<ComputeEncoderData *>(encoder_current);
++    auto storage = (cmd_struct *)AllocateCPUHeap(sizeof(cmd_struct), 16);
++    encoder->cmd_tail->next.set(storage);
++    encoder->cmd_tail = (wmtcmd_base *)storage;
++    storage->next.set(nullptr);
++    return *storage;
++  }
++
++  bool
++  CanEncodeDispatch(bool new_pass, size_t rootBytes, size_t samplerBytes) const {
++    const size_t cpuBytes = sizeof(wmtcmd_compute_dispatch) + 15 +
++        (new_pass ? sizeof(ComputeEncoderData) + sizeof(wmtcmd_compute_setpso) + 30 : 0) +
++        (rootBytes ? sizeof(wmtcmd_compute_setbuffer) + 15 : 0) +
++        (samplerBytes ? sizeof(wmtcmd_compute_setbuffer) + 15 : 0);
++    const size_t gpuBytes = (rootBytes ? rootBytes + 63 : 0) + (samplerBytes ? samplerBytes + 63 : 0);
++    return cpu_heap_offset_ + cpuBytes < kCPUHeapSize && gpu_heap_offset_ + gpuBytes < kGPUHeapSize;
++  }
++
++  template <typename cmd_struct>
++  cmd_struct &
+   EncodeBlitCommand() {
+     assert(encoder_current->type == EncoderType::Blit);
+     auto encoder = static_cast<BlitEncoderData *>(encoder_current);
+@@ -171,4 +197,4 @@
+   }
+ };
+ 
+-} // namespace dxmt
+\ No newline at end of file
++} // namespace dxmt
+--- a/src/d3d12/d3d12_command_encoder.hpp
++++ b/src/d3d12/d3d12_command_encoder.hpp
+@@ -27,6 +27,7 @@
+   Null,
+   Clear,
+   Render,
++  Compute,
+   Blit,
+ };
+ 
+@@ -107,4 +108,9 @@
+   wmtcmd_base *cmd_tail;
+ };
+ 
++struct ComputeEncoderData : EncoderData {
++  wmtcmd_compute_nop cmd_head;
++  wmtcmd_base *cmd_tail;
++};
++
+ }; // namespace dxmt
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -139,6 +139,13 @@
+   Com<MTLD3D12RootSignature, false> rootsig_graphics_;
+   uint64_t rootarg_graphics_staging_[64];
+ 
++  Com<MTLD3D12ComputePipelineState, false> pso_compute_;
++  Com<MTLD3D12RootSignature, false> rootsig_compute_;
++  std::array<uint64_t, kRootArgumentQwords> rootarg_compute_staging_;
++  bool compute_arguments_dirty_;
++  bool compute_samplers_dirty_;
++  HRESULT recording_status_;
++
+ public:
+   MTLD3D12GraphicsCommandListImpl(MTLD3D12Device *pDevice) : MTLD3D12DeviceChild<MTLD3D12GraphicsCommandList>(pDevice) {}
+ 
+@@ -152,10 +159,18 @@
+       allocator_ = allocator;
+ 
+     pso_graphics_ = nullptr;
++    pso_compute_ = nullptr;
+     if (auto pso = static_cast<MTLD3D12PipelineState *>(pInitialPipelineState)) {
+-      if (!pso->IsComputePipelineState)
++      if (pso->IsComputePipelineState)
++        pso_compute_ = static_cast<MTLD3D12ComputePipelineState *>(pso);
++      else
+         pso_graphics_ = static_cast<MTLD3D12GraphicsPipelineState *>(pInitialPipelineState);
+     }
++    rootsig_compute_ = nullptr;
++    rootarg_compute_staging_.fill(0);
++    compute_arguments_dirty_ = false;
++    compute_samplers_dirty_ = false;
++    recording_status_ = S_OK;
+ 
+     num_rtvs = {};
+     memset(rtvs, 0, sizeof(rtvs));
+@@ -208,14 +223,15 @@
+ 
+   D3D12_COMMAND_LIST_TYPE STDMETHODCALLTYPE
+   GetType() {
+-    return D3D12_COMMAND_LIST_TYPE_DIRECT;
++    return allocator_->type_;
+   }
+ 
+   HRESULT STDMETHODCALLTYPE
+   Close() {
+     if (encoder_count < std::numeric_limits<size_t>::max())
+       return E_FAIL;
+-    return allocator_->EndRecord(&encoder_count);
++    HRESULT result = allocator_->EndRecord(&encoder_count);
++    return FAILED(result) ? result : recording_status_;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -473,8 +489,62 @@
+     cmd_draw.base_instance = StartInstanceLocation;
+   };
+ 
+-  void STDMETHODCALLTYPE Dispatch(UINT X, UINT Y, UINT Z) { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE
++  Dispatch(UINT X, UINT Y, UINT Z) override {
++    if (!pso_compute_ || !rootsig_compute_ || FAILED(recording_status_) ||
++        encoder_count != std::numeric_limits<size_t>::max() ||
++        (allocator_->type_ != D3D12_COMMAND_LIST_TYPE_DIRECT && allocator_->type_ != D3D12_COMMAND_LIST_TYPE_COMPUTE))
++      return;
++    constexpr auto limit = 65535u;
++    if (!X || !Y || !Z || X > limit || Y > limit || Z > limit)
++      return;
++
++    bool newPass = !allocator_->encoder_current || allocator_->encoder_current->type != EncoderType::Compute;
++    size_t argumentBytes = (newPass || compute_arguments_dirty_) ? rootsig_compute_->UploadQwords * sizeof(uint64_t) : 0;
++    size_t samplerBytes = (newPass || compute_samplers_dirty_) ? rootsig_compute_->NumStaticSamplers * 4 * sizeof(uint64_t) : 0;
++    if (!allocator_->CanEncodeDispatch(newPass, argumentBytes, samplerBytes)) {
++      recording_status_ = E_OUTOFMEMORY;
++      return;
++    }
++
++    if (newPass) {
++      allocator_->InvalidateCurrentPass();
++      auto pass = allocator_->AllocatePass<ComputeEncoderData>();
++      pass->type = EncoderType::Compute;
++      pass->cmd_head.type = WMTComputeCommandNop;
++      pass->cmd_head.next.set(nullptr);
++      pass->cmd_tail = reinterpret_cast<wmtcmd_base *>(&pass->cmd_head);
++      auto &pipeline = allocator_->EncodeComputeCommand<wmtcmd_compute_setpso>();
++      pipeline.type = WMTComputeCommandSetPSO;
++      pipeline.pso = pso_compute_->pso;
++      pipeline.threadgroup_size = pso_compute_->threadgroupSize;
++      allocator_->recorded_compute_pipelines_.emplace_back(pso_compute_->pso);
++    }
++    if (argumentBytes)
++      EncodeComputeBuffer(rootarg_compute_staging_.data(), argumentBytes, SM50_BINDING_INDEX_ROOT_ARGUMENTS);
++    if (samplerBytes) {
++      EncodeComputeBuffer(rootsig_compute_->EncodedStaticSamplers, samplerBytes, SM50_BINDING_INDEX_STATIC_SAMPLERS);
++      allocator_->recorded_compute_samplers_.emplace_back(rootsig_compute_);
++    }
++    compute_arguments_dirty_ = false;
++    compute_samplers_dirty_ = false;
+ 
++    auto &dispatch = allocator_->EncodeComputeCommand<wmtcmd_compute_dispatch>();
++    dispatch.type = WMTComputeCommandDispatch;
++    dispatch.size = {X, Y, Z};
++  }
++
++  void
++  EncodeComputeBuffer(const void *source, size_t bytes, uint8_t index) {
++    auto [destination, offset] = allocator_->AllocateGPUHeap(bytes, 64);
++    memcpy(destination, source, bytes);
++    auto &buffer = allocator_->EncodeComputeCommand<wmtcmd_compute_setbuffer>();
++    buffer.type = WMTComputeCommandSetBuffer;
++    buffer.buffer = allocator_->gpu_heap_buffer_;
++    buffer.offset = offset;
++    buffer.index = index;
++  }
++
+   bool
+   PreBlit() {
+     if (!allocator_->encoder_current || allocator_->encoder_current->type != EncoderType::Blit) {
+@@ -679,8 +749,20 @@
+   SetPipelineState(ID3D12PipelineState *pPSO) {
+     if (!pPSO) {
+       pso_graphics_ = nullptr;
++      pso_compute_ = nullptr;
+       return;
+     }
++    if (static_cast<MTLD3D12PipelineState *>(pPSO)->IsComputePipelineState) {
++      auto compute = static_cast<MTLD3D12ComputePipelineState *>(pPSO);
++      if (pso_compute_.ptr() == compute)
++        return;
++      if (allocator_->encoder_current && allocator_->encoder_current->type == EncoderType::Compute)
++        allocator_->InvalidateCurrentPass();
++      pso_compute_ = compute;
++      pso_graphics_ = nullptr;
++      return;
++    }
++    pso_compute_ = nullptr;
+     auto graphics_pso = static_cast<MTLD3D12GraphicsPipelineState *>(pPSO);
+     if (pso_graphics_.ptr() == graphics_pso)
+       return;
+@@ -695,6 +777,8 @@
+   void STDMETHODCALLTYPE ResourceBarrier(UINT Count, const D3D12_RESOURCE_BARRIER *barriers) {
+     // TODO: in the initial implementation, we force synchronize everything and ignore barriers (which can be used as
+     // optimization hints later)
++    if (Count && allocator_->encoder_current && allocator_->encoder_current->type == EncoderType::Compute)
++      allocator_->InvalidateCurrentPass();
+   };
+ 
+   void STDMETHODCALLTYPE ExecuteBundle(ID3D12GraphicsCommandList *CommandList) { IMPLEMENT_ME };
+@@ -703,7 +787,15 @@
+     // no need to do anything here because because we encode the full descriptor table address in root argument
+   };
+ 
+-  void STDMETHODCALLTYPE SetComputeRootSignature(ID3D12RootSignature *pRootSignature) { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE
++  SetComputeRootSignature(ID3D12RootSignature *signature) override {
++    if (rootsig_compute_.ptr() == signature)
++      return;
++    rootsig_compute_ = static_cast<MTLD3D12RootSignature *>(signature);
++    rootarg_compute_staging_.fill(0);
++    compute_arguments_dirty_ = true;
++    compute_samplers_dirty_ = true;
++  }
+ 
+   void STDMETHODCALLTYPE
+   SetGraphicsRootSignature(ID3D12RootSignature *pRootSignature) {
+@@ -711,16 +803,17 @@
+       return;
+     if (pRootSignature) {
+       rootsig_graphics_ = static_cast<MTLD3D12RootSignature *>(pRootSignature);
+-      assert(rootsig_graphics_->UploadQwords < std::size(rootarg_graphics_staging_));
++      assert(rootsig_graphics_->UploadQwords <= std::size(rootarg_graphics_staging_));
+     } else {
+       rootsig_graphics_ = nullptr;
+     }
+     dirty_state_.set(DirtyState::GraphicsRootArguments, DirtyState::GraphicsRootSignature);
+   };
+ 
+-  void STDMETHODCALLTYPE SetComputeRootDescriptorTable(UINT Index, D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor) {
+-    IMPLEMENT_ME
+-  };
++  void STDMETHODCALLTYPE
++  SetComputeRootDescriptorTable(UINT index, D3D12_GPU_DESCRIPTOR_HANDLE descriptor) override {
++    StoreComputeRootAddress(index, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, descriptor.ptr);
++  }
+ 
+   void STDMETHODCALLTYPE
+   SetGraphicsRootDescriptorTable(UINT Index, D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor) {
+@@ -732,7 +825,10 @@
+     dirty_state_.set(DirtyState::GraphicsRootArguments);
+   };
+ 
+-  void STDMETHODCALLTYPE SetComputeRoot32BitConstant(UINT Index, UINT Data, UINT DstOffset) { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE
++  SetComputeRoot32BitConstant(UINT index, UINT data, UINT destinationOffset) override {
++    SetComputeRoot32BitConstants(index, 1, &data, destinationOffset);
++  }
+ 
+   void STDMETHODCALLTYPE
+   SetGraphicsRoot32BitConstant(UINT Index, UINT Data, UINT DstOffset) {
+@@ -746,9 +842,16 @@
+   };
+ 
+   void STDMETHODCALLTYPE
+-  SetComputeRoot32BitConstants(UINT Index, UINT ConstantCount, const void *pData, UINT DstOffset) {
+-    IMPLEMENT_ME
+-  };
++  SetComputeRoot32BitConstants(UINT index, UINT count, const void *data, UINT destinationOffset) override {
++    if (!data || !count || !HasComputeRootParameter(index, D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS))
++      return;
++    const UINT capacity = rootsig_compute_->Parameters[index].constantCount;
++    if (destinationOffset > capacity || count > capacity - destinationOffset)
++      return;
++    auto destination = reinterpret_cast<uint32_t *>(rootarg_compute_staging_.data() + rootsig_compute_->SlotQwordOffsets[index]);
++    memcpy(destination + destinationOffset, data, count * sizeof(uint32_t));
++    compute_arguments_dirty_ = true;
++  }
+ 
+   void STDMETHODCALLTYPE
+   SetGraphicsRoot32BitConstants(UINT Index, UINT ConstantCount, const void *pData, UINT DstOffset) {
+@@ -764,7 +867,10 @@
+     dirty_state_.set(DirtyState::GraphicsRootArguments);
+   };
+ 
+-  void STDMETHODCALLTYPE SetComputeRootConstantBufferView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE
++  SetComputeRootConstantBufferView(UINT index, D3D12_GPU_VIRTUAL_ADDRESS address) override {
++    StoreComputeRootAddress(index, D3D12_ROOT_PARAMETER_TYPE_CBV, address);
++  }
+ 
+   void STDMETHODCALLTYPE
+   SetGraphicsRootConstantBufferView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
+@@ -776,7 +882,10 @@
+     dirty_state_.set(DirtyState::GraphicsRootArguments);
+   };
+ 
+-  void STDMETHODCALLTYPE SetComputeRootShaderResourceView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE
++  SetComputeRootShaderResourceView(UINT index, D3D12_GPU_VIRTUAL_ADDRESS address) override {
++    StoreComputeRootAddress(index, D3D12_ROOT_PARAMETER_TYPE_SRV, address);
++  }
+ 
+   void STDMETHODCALLTYPE
+   SetGraphicsRootShaderResourceView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
+@@ -788,8 +897,28 @@
+     dirty_state_.set(DirtyState::GraphicsRootArguments);
+   };
+ 
+-  void STDMETHODCALLTYPE SetComputeRootUnorderedAccessView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE
++  SetComputeRootUnorderedAccessView(UINT index, D3D12_GPU_VIRTUAL_ADDRESS address) override {
++    StoreComputeRootAddress(index, D3D12_ROOT_PARAMETER_TYPE_UAV, address);
++  }
+ 
++  bool
++  HasComputeRootParameter(UINT index, D3D12_ROOT_PARAMETER_TYPE type) const {
++    return rootsig_compute_ && index < rootsig_compute_->ParameterSlots &&
++           rootsig_compute_->Parameters[index].type == type;
++  }
++
++  void
++  StoreComputeRootAddress(UINT index, D3D12_ROOT_PARAMETER_TYPE type, uint64_t address) {
++    if (!HasComputeRootParameter(index, type))
++      return;
++    auto &stored = rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[index]];
++    if (stored == address)
++      return;
++    stored = address;
++    compute_arguments_dirty_ = true;
++  }
++
+   void STDMETHODCALLTYPE
+   SetGraphicsRootUnorderedAccessView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
+     if (!rootsig_graphics_)
+--- a/src/d3d12/d3d12_command_queue.cpp
++++ b/src/d3d12/d3d12_command_queue.cpp
+@@ -201,6 +201,15 @@
+           encoder.endEncoding();
+           break;
+         }
++        case EncoderType::Compute: {
++          auto data = static_cast<ComputeEncoderData *>(current);
++          auto encoder = cmdbuf.computeCommandEncoder(false);
++          encoder.waitForFence(fence_);
++          encoder.encodeCommands(&data->cmd_head);
++          encoder.updateFence(fence_);
++          encoder.endEncoding();
++          break;
++        }
+         case EncoderType::Blit: {
+           auto data = static_cast<BlitEncoderData *>(current);
+           auto encoder = cmdbuf.blitCommandEncoder();
+@@ -327,4 +336,4 @@
+   return command_queue->QueryInterface(riid, ppCommandQueue);
+ };
+ 
+-} // namespace dxmt
+\ No newline at end of file
++} // namespace dxmt
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -111,7 +111,7 @@
+ 
+   HRESULT STDMETHODCALLTYPE
+   CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC *pDesc, REFIID riid, void **ppPipelineState) {
+-    return E_NOTIMPL;
++    return dxmt::CreateComputePipelineState(this, pDesc, riid, ppPipelineState);
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -50,6 +50,7 @@
+ namespace dxmt {
+ 
+ inline constexpr auto kD3D12FeatureLevel = D3D_FEATURE_LEVEL_11_0;
++inline constexpr size_t kRootArgumentQwords = D3D12_MAX_ROOT_COST;
+ 
+ inline bool
+ supportsD3D12DeviceInterface(REFIID riid) {
+@@ -111,6 +112,11 @@
+ 
+ class MTLD3D12RootSignature : public ID3D12RootSignature {
+ public:
++  struct Parameter {
++    D3D12_ROOT_PARAMETER_TYPE type;
++    UINT constantCount;
++  };
++
+   virtual UINT GetBlob(const void **ppBlob) = 0;
+ 
+   virtual void AddRefPrivate() = 0;
+@@ -119,6 +125,7 @@
+   uint32_t UploadQwords;
+   uint32_t ParameterSlots;
+   uint32_t const *SlotQwordOffsets;
++  Parameter const *Parameters;
+ 
+   size_t NumStaticSamplers;
+   uint64_t const *EncodedStaticSamplers;
+@@ -151,6 +158,15 @@
+   virtual void ReleasePrivate() = 0;
+ };
+ 
++class MTLD3D12ComputePipelineState : public MTLD3D12PipelineState {
++public:
++  WMT::Reference<WMT::ComputePipelineState> pso;
++  WMTSize threadgroupSize;
++
++  virtual void AddRefPrivate() = 0;
++  virtual void ReleasePrivate() = 0;
++};
++
+ class MTLD3D12Device : public ID3D12Device1 {
+ public:
+   virtual WMT::Device GetMTLDevice() = 0;
+@@ -227,6 +243,11 @@
+ );
+ 
+ HRESULT
++CreateComputePipelineState(
++    MTLD3D12Device *pDevice, const D3D12_COMPUTE_PIPELINE_STATE_DESC *pDesc, REFIID riid, void **ppPipelineState
++);
++
++HRESULT
+ CreateSwapChain(
+     IDXGIFactory1 *pFactory, MTLD3D12Device *pDevice, MTLD3D12CommandQueue *pQueue, HWND hWnd,
+     const DXGI_SWAP_CHAIN_DESC1 *pDesc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *pFullscreenDesc,
+--- a/src/d3d12/d3d12_root_signature.cpp
++++ b/src/d3d12/d3d12_root_signature.cpp
+@@ -370,6 +370,7 @@
+ 
+   std::vector<uint8_t> blob_;
+   std::vector<uint32_t> qword_offsets_;
++  std::vector<Parameter> parameters_;
+ 
+   std::vector<Rc<Sampler>> static_samplers_; // which is not really "static"
+   /**
+@@ -401,8 +402,39 @@
+       return hr;
+ 
+     auto &desc = deserializer.desc_1_1_.Desc_1_1;
++    if (desc.NumParameters > kRootArgumentQwords)
++      return E_INVALIDARG;
++
++    UINT cost = 0;
++    for (UINT i = 0; i < desc.NumParameters; ++i) {
++      const auto &parameter = desc.pParameters[i];
++      UINT parameterCost = 2;
++      if (parameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS)
++        parameterCost = parameter.Constants.Num32BitValues;
++      else if (parameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
++        parameterCost = 1;
++      if (!parameterCost || parameterCost > D3D12_MAX_ROOT_COST - cost)
++        return E_INVALIDARG;
++      cost += parameterCost;
++    }
++
++    auto [offsets, total_qwords] = CalculateRootSignatureQwordOffsets(desc);
++    if (offsets.size() != desc.NumParameters || total_qwords > kRootArgumentQwords)
++      return E_INVALIDARG;
++    qword_offsets_ = std::move(offsets);
++    parameters_.reserve(desc.NumParameters);
++    for (UINT i = 0; i < desc.NumParameters; ++i) {
++      const auto &parameter = desc.pParameters[i];
++      const bool constants = parameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
++      parameters_.push_back({parameter.ParameterType, constants ? parameter.Constants.Num32BitValues : 0});
++    }
++    UploadQwords = total_qwords;
++    ParameterSlots = qword_offsets_.size();
++    SlotQwordOffsets = qword_offsets_.data();
++    Parameters = parameters_.data();
+ 
+     NumStaticSamplers = desc.NumStaticSamplers;
++    EncodedStaticSamplers = nullptr;
+     if (NumStaticSamplers) {
+       for (unsigned i = 0; i < desc.NumStaticSamplers; i++) {
+         WMTSamplerInfo info;
+@@ -419,12 +451,6 @@
+       EncodedStaticSamplers = static_samplers_encoded_.data();
+     }
+ 
+-    auto [offsets, total_qwords] = CalculateRootSignatureQwordOffsets(desc);
+-    qword_offsets_ = offsets;
+-    UploadQwords = total_qwords;
+-    ParameterSlots = qword_offsets_.size();
+-    SlotQwordOffsets = qword_offsets_.data();
+-
+     return S_OK;
+   }
+ 
+@@ -470,4 +496,4 @@
+   return root_sig->QueryInterface(riid, ppRootSignature);
+ }
+ 
+-} // namespace dxmt
+\ No newline at end of file
++} // namespace dxmt
+--- a/src/d3d12/meson.build
++++ b/src/d3d12/meson.build
+@@ -8,6 +8,7 @@
+   'd3d12_device.cpp',
+   'd3d12_fence.cpp',
+   'd3d12_heap.cpp',
++  'd3d12_pipeline_compute.cpp',
+   'd3d12_pipeline_graphics.cpp',
+   'd3d12_query_heap.cpp',
+   'd3d12_resource_helper.cpp',
+--- /dev/null
++++ b/src/d3d12/d3d12_pipeline_compute.cpp
+@@ -0,0 +1,116 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#include "d3d12_pageable.hpp"
++#include "com/com_pointer.hpp"
++
++namespace dxmt {
++
++class MTLD3D12ComputePipelineStateImpl : public MTLD3D12Pageable<MTLD3D12ComputePipelineState> {
++public:
++  explicit MTLD3D12ComputePipelineStateImpl(MTLD3D12Device *device) : MTLD3D12Pageable(device) {
++    IsComputePipelineState = TRUE;
++  }
++
++  HRESULT Initialize(const D3D12_COMPUTE_PIPELINE_STATE_DESC &description) {
++    struct Translation {
++      sm50_shader_t shader{};
++      sm50_bitcode_t bitcode{};
++      sm50_error_t error{};
++
++      ~Translation() {
++        if (error)
++          SM50FreeError(error);
++        if (bitcode)
++          SM50DestroyBitcode(bitcode);
++        if (shader)
++          SM50Destroy(shader);
++      }
++    } translation;
++
++    MTL_SHADER_REFLECTION reflection{};
++    const auto &code = description.CS;
++    if (SM50Initialize(code.pShaderBytecode, code.BytecodeLength, &translation.shader, &reflection, &translation.error)) {
++      ERR("Failed to parse compute shader: ", SM50GetErrorMessageString(translation.error));
++      return E_INVALIDARG;
++    }
++    const auto &group = reflection.ThreadgroupSize;
++    constexpr UINT threadLimit = 1024;
++    constexpr UINT depthLimit = 64;
++    if (!group[0] || !group[1] || !group[2] || group[0] > threadLimit || group[1] > threadLimit ||
++        group[2] > depthLimit || uint64_t(group[0]) * group[1] * group[2] > threadLimit)
++      return E_INVALIDARG;
++
++    Com<ID3D12RootSignature> embedded;
++    auto signature = description.pRootSignature;
++    if (!signature) {
++      HRESULT result = CreateRootSignature(device_, description.NodeMask, code.pShaderBytecode, code.BytecodeLength,
++                                            IID_PPV_ARGS(&embedded));
++      if (FAILED(result))
++        return result;
++      signature = embedded.ptr();
++    }
++    SM50_SHADER_ROOT_SIGNATURE_DATA root{};
++    root.type = SM50_SHADER_ROOT_SIGNATURE;
++    root.bytecode_length = static_cast<MTLD3D12RootSignature *>(signature)->GetBlob(&root.bytecode);
++    if (SM50Compile(translation.shader, reinterpret_cast<SM50_SHADER_COMPILATION_ARGUMENT_DATA *>(&root), "cs_main",
++                    &translation.bitcode, &translation.error)) {
++      ERR("Failed to compile compute shader: ", SM50GetErrorMessageString(translation.error));
++      return E_FAIL;
++    }
++
++    auto metal = device_->GetMTLDevice();
++    WMT::Reference<WMT::Error> error;
++    SM50_COMPILED_BITCODE bitcode{};
++    SM50GetCompiledBitcode(translation.bitcode, &bitcode);
++    auto library = metal.newLibrary(WMT::MakeDispatchData(bitcode.Data, bitcode.Size), error);
++    if (!library) {
++      ERR("Failed to load compute shader: ", error.description().getUTF8String());
++      return E_FAIL;
++    }
++    auto function = library.newFunction("cs_main");
++    if (!function)
++      return E_FAIL;
++
++    pso = metal.newComputePipelineState(function, error);
++    if (!pso) {
++      ERR("Failed to create compute pipeline: ", error.description().getUTF8String());
++      return E_FAIL;
++    }
++    threadgroupSize = {group[0], group[1], group[2]};
++    return S_OK;
++  }
++
++  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **out) override {
++    if (!out)
++      return E_POINTER;
++    *out = nullptr;
++    if (riid != __uuidof(IUnknown) && riid != __uuidof(ID3D12Object) && riid != __uuidof(ID3D12DeviceChild) &&
++        riid != __uuidof(ID3D12Pageable) && riid != __uuidof(ID3D12PipelineState))
++      return E_NOINTERFACE;
++    *out = ref(this);
++    return S_OK;
++  }
++
++  HRESULT STDMETHODCALLTYPE GetCachedBlob(ID3DBlob **out) override {
++    InitReturnPtr(out);
++    return E_NOTIMPL;
++  }
++};
++
++HRESULT
++CreateComputePipelineState(
++    MTLD3D12Device *device, const D3D12_COMPUTE_PIPELINE_STATE_DESC *description, REFIID riid, void **out
++) {
++  InitReturnPtr(out);
++  if (!description || !description->CS.pShaderBytecode || !description->CS.BytecodeLength || description->NodeMask > 1)
++    return E_INVALIDARG;
++  if (description->Flags != D3D12_PIPELINE_STATE_FLAG_NONE || description->CachedPSO.CachedBlobSizeInBytes)
++    return E_NOTIMPL;
++
++  auto pipeline = Com(new MTLD3D12ComputePipelineStateImpl(device));
++  HRESULT result = pipeline->Initialize(*description);
++  if (FAILED(result))
++    return result;
++  return out ? pipeline->QueryInterface(riid, out) : S_FALSE;
++}
++
++} // namespace dxmt

@@ -510,7 +510,7 @@
       "scope": "test-media",
       "redistributed": false,
       "sha256": "c54d196489d3c867975fb3bbb72ca52ec2e137456e305481f81096304e4d2517",
-      "modifications": "None. Whole 4,154,798,080-byte image matches the signed SHA256SUMS row. Signature validated using documented full Ubuntu CD-image key fingerprint 843938DF228D22F7B3742BC0D94AA3F0EFE21092 in an isolated public-key home. Mounted only read-only by the VM backend for the private offline graphical boot test.",
+      "modifications": "The 4,154,798,080-byte image matches the signed SHA256SUMS row verified with Ubuntu CD-image key fingerprint 843938DF228D22F7B3742BC0D94AA3F0EFE21092. The native VM used the unchanged image as read-only media for the offline graphical boot and installation trials.",
       "obligations": "Distribution comprises separately licensed packages; no blanket redistribution clearance is asserted. Keep installer outside app and release artifacts. Preserve primary source, checksum/signature/key provenance. Installation and native UI evidence remain separately scoped."
     },
     {
@@ -698,11 +698,22 @@
       "version": "66e27f3759ff79e41a791ec40e2a70ef6d0c964c",
       "sourceURL": "https://github.com/utmapp/dxmt/tree/66e27f3759ff79e41a791ec40e2a70ef6d0c964c",
       "license": "LGPL-2.1-or-later",
-      "modifications": "Original staging upload fix retained. App47 bounded native completion timing trial now exercised Windows Start and shader workloads; no120Hz or hardware utilization claim. Source48 restores the original timing-disabled library and removes receive-buffer materialization in original host code. Timing candidate and all source/build records remain preserved. App68 forces literal interface GUID initialization at compile time, eliminating parser work observed in the O3 shader-binding profile. Exact public-header probes preserve known bits; native exports/imports match. No driver/timing change; live Windows gain remains pending. App69 adds a per-retired-chunk autorelease pool to the long-lived native D3D11 completion thread. GPU completion, readback, fence publication and allocator retirement retain their ordering. Native exports/imports match. No guest-driver/timing change; live memory/FPS benefit remains unqualified. Protocol2 pair16October: update five upstream commits, retain completion-thread pool and constant GUID initialization; upstream replaces local staging uploads. Use pinned directx-native ABI1. Actual paired loader/capset2 check and191 native offscreen D3D11 cases pass. Isolated candidate only; Windows/native120Hz qualification pending. ADR55 pipeline-task pool remains separate. November 16 constant-buffer correction: legacy and null-range rebinds now reset a prior range on the same resource. The offscreen immediate/deferred regression improves from 18 passing and 8 failing checks to 26 passing checks; 191 native graphics and 82 shared-texture checks also pass. Windows text rendering and interactive performance remain unqualified. November 17 command and pipeline changes reuse the command completion fence for slot reuse, deduplicate D3D11 Metal render pipeline binds, scale compilation workers on queued demand within half the host logical CPU count with a minimum of two workers, and drain each pipeline task autorelease pool. Native offscreen graphics, constant-buffer, shared-texture and command queue wraparound checks pass. The macOS build uses user-initiated QoS for GPU encoding and completion and a lower relative priority for shader compilers. Actual native threads reported the requested QoS. The effect on game FPS is unmeasured. The native fence-pacing update signals already-completed Metal events synchronously, assigns pending completions to an explicit user-initiated queue, starts encoding and compilation workers on demand, and joins pipeline workers before releasing cached tasks. Native D3D11, constant-buffer, shared-texture, command queue, fence ownership and two cross-process scanout resolution checks pass. Game frame times remain unmeasured. The native throughput update skips identical draw-state commands and pipeline invalidations, uses encoder-owned argument and temporary allocators with completion-based reuse, hashes complete shader-variant keys, synchronizes variant task publication, and reduces redundant shader/pipeline cache work. Graphics pipeline keys distinguish stream-output layouts. Windowless native graphics, concurrent upload, deferred-state replay, shader cache, allocator boundary and shared-scanout checks pass. Isolated warm shader-variant lookup latency improves from about39ns to18ns. The native renderer now removes merged passes from the scheduling list and skips empty fence slots when computing Metal waits. Draw submission now reuses shader reflection and skips redundant state queries. Texture binding reuses resolved resources for Metal residency and avoids descriptor locking for matching original views. Vertex argument tables refresh when layout slot masks change. Full game throughput is unmeasured. The streaming patch invalidates only vertex and constant buffer bindings that reference a renamed allocation, handles all 32 input slots, and submits outstanding staging copies on nonblocking Map when needed. UTM 5.0.9 references: utmapp/dxmt 1fe2e752 and utmapp/virglrenderer b6c4d36e12.",
+      "modifications": "Original staging upload fix retained. App47 bounded native completion timing trial now exercised Windows Start and shader workloads; no120Hz or hardware utilization claim. Source48 restores the original timing-disabled library and removes receive-buffer materialization in original host code. Timing candidate and all source/build records remain preserved. App68 forces literal interface GUID initialization at compile time, eliminating parser work observed in the O3 shader-binding profile. Exact public-header probes preserve known bits; native exports/imports match. No driver/timing change; live Windows gain remains pending. App69 adds a per-retired-chunk autorelease pool to the long-lived native D3D11 completion thread. GPU completion, readback, fence publication and allocator retirement retain their ordering. Native exports/imports match. No guest-driver/timing change; live memory/FPS benefit remains unqualified. Protocol2 pair16October: update five upstream commits, retain completion-thread pool and constant GUID initialization; upstream replaces local staging uploads. Use pinned directx-native ABI1. Actual paired loader/capset2 check and191 native offscreen D3D11 cases pass. Isolated candidate only; Windows/native120Hz qualification pending. ADR55 pipeline-task pool remains separate. November 16 constant-buffer correction: legacy and null-range rebinds now reset a prior range on the same resource. The offscreen immediate/deferred regression improves from 18 passing and 8 failing checks to 26 passing checks; 191 native graphics and 82 shared-texture checks also pass. Windows text rendering and interactive performance remain unqualified. November 17 command and pipeline changes reuse the command completion fence for slot reuse, deduplicate D3D11 Metal render pipeline binds, scale compilation workers on queued demand within half the host logical CPU count with a minimum of two workers, and drain each pipeline task autorelease pool. Native offscreen graphics, constant-buffer, shared-texture and command queue wraparound checks pass. The macOS build uses user-initiated QoS for GPU encoding and completion and a lower relative priority for shader compilers. Actual native threads reported the requested QoS. The effect on game FPS is unmeasured. The native fence-pacing update signals already-completed Metal events synchronously, assigns pending completions to an explicit user-initiated queue, starts encoding and compilation workers on demand, and joins pipeline workers before releasing cached tasks. Native D3D11, constant-buffer, shared-texture, command queue, fence ownership and two cross-process scanout resolution checks pass. Game frame times remain unmeasured. The native throughput update skips identical draw-state commands and pipeline invalidations, uses encoder-owned argument and temporary allocators with completion-based reuse, hashes complete shader-variant keys, synchronizes variant task publication, and reduces redundant shader/pipeline cache work. Graphics pipeline keys distinguish stream-output layouts. Windowless native graphics, concurrent upload, deferred-state replay, shader cache, allocator boundary and shared-scanout checks pass. Isolated warm shader-variant lookup latency improves from about39ns to18ns. The native renderer now removes merged passes from the scheduling list and skips empty fence slots when computing Metal waits. Draw submission now reuses shader reflection and skips redundant state queries. Texture binding reuses resolved resources for Metal residency and avoids descriptor locking for matching original views. Vertex argument tables refresh when layout slot masks change. Full game throughput is unmeasured. The streaming patch invalidates only vertex and constant buffer bindings that reference a renamed allocation, handles all 32 input slots, and submits outstanding staging copies on nonblocking Map when needed. UTM 5.0.9 references: utmapp/dxmt 1fe2e752 and utmapp/virglrenderer b6c4d36e12. Native cache persistence queues bounded writes at utility priority so cold shader compilation does not wait for SQLite inserts. The cache writes only functions that Metal successfully created. Metal render pass setup now populates active attachments only. The D3D11 scheduler merges compatible complete clears and discards color stores when a subsequent full clear makes them redundant. Observable reads and multisample resolves retain their ordering. In alternating native M5 Pro runs, the overwritten-attachment workload took 12.73 ms instead of 16.55 ms per 32 frames. The independent-pass workload stayed near 14 ms. The packaged renderer now builds and caches the correct Metal compute pipelines for Direct3D 11.1 ClearView. Offscreen GPU readback verifies whole-view and rectangular clears on selected texture mips and array slices, typed signed and unsigned buffer views, and raw and structured buffer ranges. Partial render target clears use a pipeline matched to the render target sample count. Full guest application qualification remains open. Status-only Direct3D 11 query polls preserve caller memory. The renderer caches completed occlusion, predicate and timestamp results, publishes GPU results across threads with atomics and removes the temporary command-buffer timestamp array. Six paired M5 Pro trials measured 2.58–3.27 ns per completed poll, down from 13.83–14.89 ns. Native tests cover multi-chunk queries, result reissue and deferred command replay.",
       "scope": "gpu-evaluation",
       "redistributed": false,
       "obligations": "Independent native source build; explicit zstd link option. Source notices, modifications, relinking rights and complete incorporated-source inventory required before distribution. Original Apache-2.0 helper integration, combined-license compatibility and relinking/source arrangements require review before distribution.",
-      "privateBinarySHA256": "33cb83d00c5a8041b1442de482d256fa7146269a8306a635f88c076190693cbf",
+      "privateBinarySHA256": "0658e08f4367d0e8a8b41d7ef934a00e3a07582a4f146d7e28ef77651a27b78d",
+      "packagedRenderer": {
+        "minimumMacOS": "26.0",
+        "sourceBinarySHA256": "2ca2e06c32f156b33de911a1f87a8ae1d491a3c8648912dbb59a3432a964f5e1",
+        "relocatedBinarySHA256": "1814d2a9eae7e31b2c6914d1811e1c5d07f3661f15e98c92e6fe527f025811d9",
+        "overwrittenColorPassPatchSHA256": "ad1d50f38c05666f46a9179d931aabf0294723d5dc903ff453e062d73ef95d7a",
+        "drawRecordingPatchSHA256": "c1ff46c9cb42733b3f7678daa6de91b39cfac66b60155ff7aa7367ef7f0b0248",
+        "clearViewPatchSHA256": "e0344b443c3972294e04c11c28bda002e20c8344c4491d03364c544c8dd6629d",
+        "queryReadbackPatchSHA256": "be732f16b367d1624711728d0674ba652855311bd77c6a32197c8d3537d0c4e2"
+      },
+      "priorShaderCacheQueueBinarySHA256": "33cb83d00c5a8041b1442de482d256fa7146269a8306a635f88c076190693cbf",
+      "nativeShaderCacheQueuePatchSHA256": "ec584cdbb68fc732ca487a52d51907f24d56d6c7cc946b051df9621a63643489",
       "priorBufferStreamingBinarySHA256": "0c0cd8b47ef4400e74bdde8e6f51d23a49393fb3a10053355659ff41b7d72f5b",
       "nativeBufferStreamingPatchSHA256": "8ec8342ed8c78617c1488b8d0760ebec9d224edfcf2d10bf570c9f2c9359716c",
       "priorDrawBindingsBinarySHA256": "fcd7b9a3ed07e72ba988bafe732b1bc7e4f702249fbdd6b2b63c7d96833e7758",
@@ -757,19 +768,23 @@
         "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
         "binarySHA256": "3ceb842fb1d192a79152d4e47b1d622722f71562f701abf089c5233699f38cce"
       },
-      "constantBufferRebindPatchSHA256": "7e74ff3b250d7ad2d7358b09efd8187b152e736e3ddb0cfa8a8e4faff3fe70ac"
+      "constantBufferRebindPatchSHA256": "7e74ff3b250d7ad2d7358b09efd8187b152e736e3ddb0cfa8a8e4faff3fe70ac",
+      "priorRenderPassBinarySHA256": "cc824a3720d6e2fe7ae079e2da46752158360dee3afd8f5e5d54ba29add883e5",
+      "nativeRenderPassSetupPatchSHA256": "c50e96d4535ee467671e14fd1266bf8580cd26acd696fbb7cdfa1f7e36967f9c"
     },
     {
       "name": "virglrenderer Neptune GPU candidate",
       "version": "451505ad0aa449290f2c0672da6877d57ee770e5",
       "sourceURL": "https://github.com/utmapp/virglrenderer/tree/451505ad0aa449290f2c0672da6877d57ee770e5",
       "license": "MIT",
-      "modifications": "Independent native Neptune process-worker build; Source48 restores the stable loader and library after actual bounded App47 Windows GPU timing. Separate profile loader, explicit frozen library path and complete records preserved. No runtime environment override or distribution clearance. Protocol2 pair16October:36 matching upstream commits, complete generated wire2 transport/object replies and directx-native ABI1 contract. Fixed isolated native loader and ARM64 default retained. Actual native ABI1/public capset2/supported-feature checks pass. Old runtime remains preserved; Windows comparison pending. Local R3 caches resource-owned Metal import views (three entries, 96 MiB page-rounded charges), with independent caller ownership and LRU/unref/reset cleanup. It reuses mappings and GPU view objects; pixel copies, readback, producer fences, guest driver, wire2 and backendABI1 remain unchanged. Actual Metal integration passes 11 cases/38 GPU reads. Native import-only comparison is separate from game FPS.",
+      "modifications": "Independent native Neptune process-worker build; Source48 restores the stable loader and library after actual bounded App47 Windows GPU timing. Separate profile loader, explicit frozen library path and complete records preserved. No runtime environment override or distribution clearance. Protocol2 pair16October:36 matching upstream commits, complete generated wire2 transport/object replies and directx-native ABI1 contract. Fixed isolated native loader and ARM64 default retained. Actual native ABI1/public capset2/supported-feature checks pass. Old runtime remains preserved; Windows comparison pending. Local R3 caches resource-owned Metal import views (three entries, 96 MiB page-rounded charges), with independent caller ownership and LRU/unref/reset cleanup. It reuses mappings and GPU view objects; pixel copies, readback, producer fences, guest driver, wire2 and backendABI1 remain unchanged. Actual Metal integration passes 11 cases/38 GPU reads. Native import-only comparison is separate from game FPS. The ARM64 render server uses sequentially consistent progress and waiter publication, avoids the per-command full barrier and only calls the context wake helper when needed. A deferred object release checks for ring progress again after registering. Generated wire-2 tests exercise 512 ordered wakes and D3D11 context lifetime per run. Same-build median elapsed time for batches of forwarded zero-vertex D3D11 calls improved by 5.6 percent on M5 Pro; game performance remains unqualified.",
       "scope": "gpu-evaluation",
       "redistributed": false,
       "obligations": "Independent native Neptune process-worker build. Include notices and review incorporated Mesa/Gallium/generated protocol licenses.",
       "privateBinarySHA256": "bcbf40ec2c2521a5a53730fa994fa778fb0efe5f05a8019af28e802ce2195f6e",
-      "privateServerSHA256": "d568dd3ddf475962569628a2a90fb97cc978a7bae4cd3a356894275e2d9ed264",
+      "privateServerSHA256": "adc6e83dbf2a08b041e3c45f20eff74e8f799e69cf7315e6768190870e84d35f",
+      "priorServerSHA256": "d568dd3ddf475962569628a2a90fb97cc978a7bae4cd3a356894275e2d9ed264",
+      "ringDispatchPatchSHA256": "6580828621a62796e92cbdfb8e4c6e11d03d6f2264cf3c420a7f9d3cf03c565d",
       "evaluatedTiming47": {
         "binarySHA256": "55e6b6fae7312309932dea7c2cb7bc70bcddad8fee6f77396d5f72485b1b731d",
         "serverSHA256": "6523f9bcb57944b4a59c5cf687e5b8f0fbee37a205b74b65862b1d03ad80ff77"
@@ -818,7 +833,7 @@
       "version": "bf98587477fe68d07b93319ece7b40a7d0e2eabe",
       "sourceURL": "https://github.com/utmapp/libepoxy/tree/bf98587477fe68d07b93319ece7b40a7d0e2eabe",
       "license": "MIT",
-      "modifications": "Pinned source built privately with EGL dispatch enabled, GLX and X11 disabled; include notices before redistribution.",
+      "modifications": "Pinned source built privately with EGL dispatch enabled, GLX and X11 disabled. The local Windows runtime package loads sibling ANGLE libraries through the epoxy-macos-relocatable-angle.patch source build.",
       "scope": "gpu-evaluation",
       "redistributed": false,
       "obligations": "Pinned source built privately without EGL/GLX for Neptune qualification; include notices before redistribution."
@@ -838,7 +853,7 @@
       "version": "ed78ab6e1a37f4f11583a0bd038f22ec91f3ff10",
       "sourceURL": "https://github.com/utmapp/WebKit/tree/ed78ab6e1a37f4f11583a0bd038f22ec91f3ff10/Source/ThirdParty/ANGLE",
       "license": "BSD-3-Clause",
-      "modifications": "Pinned sparse source, 33 explicit compact-record storage casts, redundant virtual final-class destructor removed, two blit base copies replaced with typed assignment. Current libc++ extensive hardening build option; full patch retained. Standalone native source build passed0; configurable public client list and relocatable IDs. Original Metal adapter/pixel probe passed0: Apple M5 Pro/EGL1.5, known red pixel correct. Exact patches retained.",
+      "modifications": "Pinned sparse source, 33 explicit compact-record storage casts, redundant virtual final-class destructor removed, two blit base copies replaced with typed assignment. Current libc++ extensive hardening build option; full patch retained. Standalone native source build passed0; configurable public client list and relocatable IDs. Original Metal adapter/pixel probe passed0: Apple M5 Pro/EGL1.5, known red pixel correct. The local Windows package links the EGL dispatch wrapper to its sibling GLES library with angle-macos-relocatable-egl.patch.",
       "scope": "gpu-evaluation",
       "redistributed": false,
       "obligations": "Pinned sparse source acquired with hooks disabled; original upstream native Xcode build. Include BSD notices and complete incorporated third-party license/source inventory before redistribution."
@@ -868,11 +883,13 @@
       "version": "11.1.0-private-candidate39-protocol2-20261016",
       "sourceURL": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
       "license": "GPL-2.0-only",
-      "modifications": "Source49 adds an optional private read-only host-frame snapshot connection and original Metal host presentation. Two immediately unlinked shared-memory slots are acknowledged only after consumer GPU completion; a private GPU cache supports redraws after ACK. Ordinary RFB remains input/fallback. CPU readback, guest driver, guest error/completion policy and timing-disabled DXMT remain unchanged. Generated native/4K exact-pixel and descriptor validation passed; live Windows qualification is pending. Signed driver remains60Hz; no120FPS or physical-scanout claim. Source50 checks shm creation permissions with fstat instead of Darwin-unsupported fchmod, found by actual Windows49; manual display reconnect can retry a failed shared attempt. Prior source49 preserved. Source51 separates private-cache upload/ACK from drawable acquisition, coalesces presentation to the latest cache on the same ordered GPU queue, and drains autoreleased Metal resources per work item. Boot-time shared disconnects can resume the existing RFB reader for at most three admitted attempts during45seconds. Source50 live CS2 reported periodic stalls; source51 pacing gain unqualified pending live comparison. Source52 adds a host-process activity token scoped to actual preparing/running runtime notifications, released on pause/settlement and final ownership teardown. Public live proc_bsdinfo flags found App51 suppressed while QEMU31 and its graphics worker were not; both host display paths recorded roughly10-second gaps. No global power or lock setting changes and no new renderer/driver binary. QEMU32 replaces startup-only command logging with monotonic numeric command-gap/reply/oldest-pending timing, bounded to256 records plus exhaustion marker under BQL. No payload/pixels, extra timer, queue walk, synchronization or completion-policy change. Separate candidate built/signed; live classification pending under ADR47. App57 applied4GiB host-visible capacity, which Windows reports, but its CS2 menu still has a10097.66ms delivery gap. No FPS gain claimed. QEMU32 diagnostic output is unqualified because virtqueue_pop command storage was not zero-initialized. QEMU33 explicitly initializes only the original timing fields at admission; actual-header poisoned-field and boundary checks pass. No32 timing inference is retained. QEMU34 adapts Odaki GPL patch6/9 to track command suspension independently of guest fencing, retaining suspended unmap/unref at the queue head until cleanup and real fence creation. Corrected33 live trace records10.019-10.022s unmap replies. Actual old/new queue-function regression reproduces the premature transition and passes the corrected delayed-cleanup ordering. Live benefit pending ADR48. QEMU35 explicitly enables the existing CoreAudio playback backend in the minimal build. Original output callback correction silences early returns, plays available partial frames, clamps to actual host-buffer capacity and emits at most eight numeric teardown summaries per process. Fixed HDA output-only codec and zero input voices; no microphone, recording or new guest kernel driver. Actual extracted callback old/new regression passes; CoreAudio is present in the signed native help/import closure. Live Windows playback remains unqualified. QEMU36 tracks the specific output IOProc start/stop state instead of inferring callback startup from device-running state. Unknown/default-device and property/callback initialization failures retain their errors rather than returning success. Initialization/control status is bounded to16 numeric records, and up to8 counter summaries include zero callbacks and snapshot under the buffer lock before logging outside it. Exact-function start/control and initialization regressions pass. Actual App69 Windows driver/endpoint checks passed, but user hearing failed and playback remains unqualified pending App70. Candidate37 adds bounded actual-format readback and PCM peak/RMS/invalid/out-of-range/callback-layout statistics without altering copied samples or retaining audio. Actual App70 non-silent callbacks pass but user hearing still fails. Source signal probe passes ASAN/UBSAN; clean Windows sound remains unqualified. Candidate38 fills the actual callback byte capacity rather than capping it at an earlier frame setting. Actual old/new callback probe reproduces a silent tail/under-consumption (43) and passes the correction (0) with ASAN/UBSAN. Actual Windows hearing still requires qualification. QEMU39 is a preserved QEMU38 copy with only its Mach-O renderer dependency rebound to the isolated protocol2 library, then re-signed with the same virtualization entitlements. No QEMU source/command, disk, platform identity or security policy change. Loader closure and Windows comparison remain required. Distinct accelerated/capture executable copies rebind only their renderer load request to the signed R3 cache renderer and are re-signed with the same Hypervisor entitlement. Original source, machine contract and runtime executables are preserved. The verified original renderer helper path is retained. No guest driver reinstall or new graphics protocol. The November 17 accelerated runtime publishes BGRA scanout into two dedicated host slots via Metal and refreshes the raster surface on demand. The app samples those slots directly and defers reuse until previous GPU reads complete.",
+      "modifications": "Source49 adds an optional private read-only host-frame snapshot connection and original Metal host presentation. Two immediately unlinked shared-memory slots are acknowledged only after consumer GPU completion; a private GPU cache supports redraws after ACK. Ordinary RFB remains input/fallback. CPU readback, guest driver, guest error/completion policy and timing-disabled DXMT remain unchanged. Generated native/4K exact-pixel and descriptor validation passed; live Windows qualification is pending. Signed driver remains60Hz; no120FPS or physical-scanout claim. Source50 checks shm creation permissions with fstat instead of Darwin-unsupported fchmod, found by actual Windows49; manual display reconnect can retry a failed shared attempt. Prior source49 preserved. Source51 separates private-cache upload/ACK from drawable acquisition, coalesces presentation to the latest cache on the same ordered GPU queue, and drains autoreleased Metal resources per work item. Boot-time shared disconnects can resume the existing RFB reader for at most three admitted attempts during45seconds. Source50 live CS2 reported periodic stalls; source51 pacing gain unqualified pending live comparison. Source52 adds a host-process activity token scoped to actual preparing/running runtime notifications, released on pause/settlement and final ownership teardown. Public live proc_bsdinfo flags found App51 suppressed while QEMU31 and its graphics worker were not; both host display paths recorded roughly10-second gaps. No global power or lock setting changes and no new renderer/driver binary. QEMU32 replaces startup-only command logging with monotonic numeric command-gap/reply/oldest-pending timing, bounded to256 records plus exhaustion marker under BQL. No payload/pixels, extra timer, queue walk, synchronization or completion-policy change. Separate candidate built/signed; live classification pending under ADR47. App57 applied4GiB host-visible capacity, which Windows reports, but its CS2 menu still has a10097.66ms delivery gap. No FPS gain claimed. QEMU32 diagnostic output is unqualified because virtqueue_pop command storage was not zero-initialized. QEMU33 explicitly initializes only the original timing fields at admission; actual-header poisoned-field and boundary checks pass. No32 timing inference is retained. QEMU34 adapts Odaki GPL patch6/9 to track command suspension independently of guest fencing, retaining suspended unmap/unref at the queue head until cleanup and real fence creation. Corrected33 live trace records10.019-10.022s unmap replies. Actual old/new queue-function regression reproduces the premature transition and passes the corrected delayed-cleanup ordering. Live benefit pending ADR48. QEMU35 explicitly enables the existing CoreAudio playback backend in the minimal build. Original output callback correction silences early returns, plays available partial frames, clamps to actual host-buffer capacity and emits at most eight numeric teardown summaries per process. Fixed HDA output-only codec and zero input voices; no microphone, recording or new guest kernel driver. Actual extracted callback old/new regression passes; CoreAudio is present in the signed native help/import closure. Live Windows playback remains unqualified. QEMU36 tracks the specific output IOProc start/stop state instead of inferring callback startup from device-running state. Unknown/default-device and property/callback initialization failures retain their errors rather than returning success. Initialization/control status is bounded to16 numeric records, and up to8 counter summaries include zero callbacks and snapshot under the buffer lock before logging outside it. Exact-function start/control and initialization regressions pass. Actual App69 Windows driver/endpoint checks passed, but user hearing failed and playback remains unqualified pending App70. Candidate37 adds bounded actual-format readback and PCM peak/RMS/invalid/out-of-range/callback-layout statistics without altering copied samples or retaining audio. Actual App70 non-silent callbacks pass but user hearing still fails. Source signal probe passes ASAN/UBSAN; clean Windows sound remains unqualified. Candidate38 fills the actual callback byte capacity rather than capping it at an earlier frame setting. Actual old/new callback probe reproduces a silent tail/under-consumption (43) and passes the correction (0) with ASAN/UBSAN. Actual Windows hearing still requires qualification. QEMU39 is a preserved QEMU38 copy with only its Mach-O renderer dependency rebound to the isolated protocol2 library, then re-signed with the same virtualization entitlements. No QEMU source/command, disk, platform identity or security policy change. Loader closure and Windows comparison remain required. Distinct accelerated/capture executable copies rebind only their renderer load request to the signed R3 cache renderer and are re-signed with the same Hypervisor entitlement. Original source, machine contract and runtime executables are preserved. The verified original renderer helper path is retained. No guest driver reinstall or new graphics protocol. The November 17 accelerated runtime publishes BGRA scanout into two dedicated host slots via Metal and refreshes the raster surface on demand. The app samples those slots directly and defers reuse until previous GPU reads complete. Linear shared BGRA scanouts on Apple silicon now copy directly from their completed shared Metal backing into the dedicated host snapshot. Other texture layouts keep the GPU fallback. Generated GPU-written frames and visible-row boundaries match the earlier path. Under concurrent Metal load at 2880 × 1800, 95th-percentile copy time changed from 2.924 ms to 0.507 ms in the isolated benchmark. The shared Metal sender keeps one additional completed scanout in a third host-owned snapshot when the consumer is busy. Acknowledgements release only the preceding slot; early copies use shared linear rows and expire after 33 ms. In the generated 2880 by 1800 120 Hz delayed-reader workload the 95th-percentile wait after acknowledgement fell from 9.029 ms to under 0.1 ms. Tests verify both retained snapshots, expired data, raster refresh, and on-demand tiled Metal fallback. The source patch applies after shared-scanout-leases.patch.",
       "scope": "gpu-evaluation",
       "redistributed": false,
       "obligations": "Preserve upstream authors, QEMU/component GPL notices, complete corresponding source, patches and build/signing/relink records. Public IPA source https://patchew.org/QEMU/20260424000544.9617-1-lucaaamaral%40gmail.com/. No production or distribution clearance.",
-      "privateBinarySHA256": "7e51d58e365454b9f01e9a21f60ea5fa2d64337185b52ee162a6fc669a0fac66",
+      "privateBinarySHA256": "1bcb6332dcec6e782abfac88d62f8d1fd441da32ab65ecf03651fdf2258f3332",
+      "previousSnapshotRuntimeSHA256": "7482c5013adbb837411c538c765a1aa505b603558e9c2222105fe9d5c8932457",
+      "scanoutPrefetchPatchSHA256": "ce4e39a750b3cd740d50717248de4b1eeb24cefc2c8b4ad213b3716b60c5a731",
       "priorMetalScanoutRuntimeSHA256": "46e5ea88b35c1590909f99c0920b0318270f9fd655418ce7d9d435da9d10ee10",
       "linearScanoutCopyPatchSHA256": "18e3e7b62e8e3f8e0b50c04fadd7e1dadef608985078f46ee113755e37fbe0c8",
       "priorDisplayRuntimeSHA256": "b3f6e87446c6967eb2efefd529f9b757de08b51caa6a225c5fb0831d15070955",
@@ -907,7 +924,7 @@
       "fencedUnmapPatchSHA256": "b11eb072237530460a0f7bd22dedf2100a8fde5f84d6751befea15516fb4aa3e",
       "fencedUnmapUpstream": {
         "author": "Akihiko Odaki",
-        "reviewer": "Marc-Andr\u00e9 Lureau",
+        "reviewer": "Marc-André Lureau",
         "date": "2026-09-08",
         "source": "https://patchew.org/QEMU/20260908-gpu-v3-0-25332a85f909@rsg.ci.i.u-tokyo.ac.jp/",
         "patch": "v3 6/9"
@@ -928,7 +945,9 @@
       },
       "priorWorkingProtocol2BinarySHA256": "bbf4c508130acf3fc25c128bd7ca65528280021cdbdf6c19f91324e64398922d",
       "privateCaptureBinarySHA256": "3975e5d2199bafb5ee82b40e5d79507a0a4b7adbdee7b570f2b06be0e492ed0e",
-      "scanoutImportCacheRebindEvidence": ".lab/unified-graphics-20261018/runtimes.json"
+      "scanoutImportCacheRebindEvidence": ".lab/unified-graphics-20261018/runtimes.json",
+      "priorSharedMemoryCopyRuntimeSHA256": "7e51d58e365454b9f01e9a21f60ea5fa2d64337185b52ee162a6fc669a0fac66",
+      "sharedMemoryScanoutCopyPatchSHA256": "cd89f7ab9087827971429815dbd422556fe75291b5b64f7eea211d28b3bcc460"
     },
     {
       "name": "Windows ARM64 Neptune v0.4 refresh trial candidate",
@@ -1548,6 +1567,1122 @@
       "scope": "project-support",
       "redistributed": true,
       "obligations": "Retain the applicable notices and include the Apache 2.0 license text in LICENSES/patches/licenses/Apache-2.0-original-project.txt."
+    },
+    {
+      "name": "Windows ARM64 VirtIO graphics v0.6 candidate",
+      "version": "v0.6 / 100.6.101.58000 (2026-11-17)",
+      "sourceURL": "https://github.com/utmapp/viogpu-wddm/releases/download/v0.6/viogpu3d-v0.6-arm64x.zip",
+      "license": "NOASSERTION",
+      "scope": "gpu-evaluation",
+      "redistributed": false,
+      "archiveSHA256": "723131a1d0a8b7f01037b7efe3b6ac7b90f034734460885fba0edd7d8c75425f",
+      "modifications": "All 13 driver files were preserved byte for byte in the separate candidate Guest Tools disc. The graphics evaluation inventory records the Windows catalog and corresponding driver and Mesa revisions.",
+      "obligations": "Complete the corresponding-source and per-file notice review before distributing a profile built from this archive."
+    },
+    {
+      "name": "Microsoft Secure Boot Objects for ARM64",
+      "version": "v1.7.2",
+      "sourceURL": "https://github.com/microsoft/secureboot_objects/releases/download/v1.7.2/edk2-aarch64-secureboot-binaries.zip",
+      "license": "BSD-2-Clause-Patent",
+      "scope": "optional-windows-runtime-data",
+      "redistributed": false,
+      "archiveSHA256": "e90e2e1c10d9ffbf793561a07a255bceb2befcad4861fbd06c3ef25608d54891",
+      "modifications": "Encoded the release's unmodified ARM64 EFI signature databases in a QEMU version 2 variable store. The compatibility profile includes both Windows Production PCA 2011 and Windows UEFI CA 2023. Local packaging verifies the store and includes Microsoft's complete license text.",
+      "obligations": "Retain the copyright and license for distribution. Review authenticated update and revocation servicing for the supported release."
+    },
+    {
+      "name": "DXMT upstream DXIL translator evaluation",
+      "version": "647b0020ba5764e5593b12407afd76964fa11e20",
+      "sourceURL": "https://github.com/3Shain/dxmt/tree/647b0020ba5764e5593b12407afd76964fa11e20",
+      "license": "LGPL-2.1-or-later",
+      "scope": "development-verification-tool",
+      "redistributed": false,
+      "sourceSHA256": "3424276c01a75faf2ebda50c3476ce6c98388f59b2acf033c1a82cc0077e5c33",
+      "modifications": "Built the unmodified AIR converter and its DXBC parser for isolated native Metal execution of upstream vkd3d-proton compute fixtures. Verified the 64 locally reused DirectX submodule headers against the upstream pin.",
+      "obligations": "Review corresponding source, notices, and the exact combined runtime before incorporating this revision."
+    },
+    {
+      "name": "vkd3d-proton shader evaluation fixtures",
+      "version": "6d97b022a1c501b8574a2dd5d9e0446c83055043",
+      "sourceURL": "https://github.com/HansKristian-Work/vkd3d-proton/tree/6d97b022a1c501b8574a2dd5d9e0446c83055043",
+      "license": "LGPL-2.1-or-later",
+      "scope": "development-verification-fixtures",
+      "redistributed": false,
+      "modifications": "The unchanged upstream compiled DXBC and DXIL byte arrays were extracted from the test headers for local GPU comparison.",
+      "obligations": "Preserve upstream attribution and verify file-level notices if fixture content is later distributed."
+    },
+    {
+      "name": "LunarG macOS Vulkan SDK renderer verification",
+      "version": "1.4.363.0",
+      "sourceURL": "https://sdk.lunarg.com/sdk/download/1.4.363.0/mac/vulkansdk-macos-1.4.363.0.zip",
+      "license": "NOASSERTION",
+      "scope": "development-verification-tool",
+      "redistributed": false,
+      "archiveSHA256": "163431e0203c8215286a17cf393643ce6b951f77d1b4f74ab30821a1f0beb09b",
+      "modifications": "Extracted the unchanged Vulkan loader, KosmicKrisp and MoltenVK dylibs and their manifests for native buffer-copy and Venus renderer trials. macOS verified the three original dylib signatures.",
+      "obligations": "The release inventory must account for the licenses and notices of any Vulkan components selected for distribution."
+    },
+    {
+      "name": "Redistributed source patch: angle-macos-relocatable-egl.patch",
+      "version": "Source snapshot (a200c31d2fd9)",
+      "sourceURL": "https://github.com/utmapp/WebKit/tree/ed78ab6e1a37f4f11583a0bd038f22ec91f3ff10/Source/ThirdParty/ANGLE",
+      "license": "BSD-3-Clause",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/angle-macos-relocatable-egl.patch",
+      "patchSHA256": "a200c31d2fd984dd357ca20a0c26e46e39e2fb698b4f66c5db445d1c22b14834",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/WebKit/tree/ed78ab6e1a37f4f11583a0bd038f22ec91f3ff10/Source/ThirdParty/ANGLE",
+          "version": "ed78ab6e1a37f4f11583a0bd038f22ec91f3ff10"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-apple-silicon-uma-and-discard.patch",
+      "version": "Source snapshot (4a863fa4f780)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-apple-silicon-uma-and-discard.patch",
+      "patchSHA256": "4a863fa4f780079eb156f1f1030d7ec91071524fa21dc7bf7f52ebf08df51f43",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-buffer-streaming.patch",
+      "version": "Source snapshot (8ec8342ed8c7)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-buffer-streaming.patch",
+      "patchSHA256": "8ec8342ed8c78617c1488b8d0760ebec9d224edfcf2d10bf570c9f2c9359716c",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d11-timestamp-counters.patch",
+      "version": "Source snapshot (bbb840a5b907)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d11-timestamp-counters.patch",
+      "patchSHA256": "bbb840a5b9070b1e122d206a158faf24d62a1656aecfb33b102452b02ee54456",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-async-queue.patch",
+      "version": "Source snapshot (56703964b480)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-async-queue.patch",
+      "patchSHA256": "56703964b480ad74a6737d8dd90ff2721377fe5fb83b6933d98e8314755cad6e",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-buffer-aliasing.patch",
+      "version": "Source snapshot (be37604d818b)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-buffer-aliasing.patch",
+      "patchSHA256": "be37604d818b1a1aa5627f2d1bcf1566fab90d8c16d130dd057192b5f3ea5971",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-buffer-descriptors.patch",
+      "version": "Source snapshot (3de17e27601a)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-buffer-descriptors.patch",
+      "patchSHA256": "3de17e27601a6dca301372b42fac164ed4b9328fe01b57ff080a1bd638d877bb",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-command-list-reuse.patch",
+      "version": "Source snapshot (dbb8aba71d72)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-command-list-reuse.patch",
+      "patchSHA256": "dbb8aba71d724e262cc83ce01e4b1f1948960fc509d970131deb30906c018b65",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-compressed-staging.patch",
+      "version": "Source snapshot (74ad679b511e)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-compressed-staging.patch",
+      "patchSHA256": "74ad679b511e5dce1c897f58f30719ab5dc516a487ac52a09f50045f968b366e",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-compute.patch",
+      "version": "Source snapshot (56f5d28b82d8)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-compute.patch",
+      "patchSHA256": "56f5d28b82d830c3a3d5e8858f22741e944eb3d929b2dd4adfc938b554a61475",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-copyable-footprints.patch",
+      "version": "Source snapshot (e9d0d12b0bae)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-copyable-footprints.patch",
+      "patchSHA256": "e9d0d12b0bae7183975fbb0a8eee74664010fede4e197ec8745fd85c2cd492ad",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-dxil-compute.patch",
+      "version": "Source snapshot (b8dcbf22cb3c)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-dxil-compute.patch",
+      "patchSHA256": "b8dcbf22cb3c758f586f0075b15fe50f3254c3fb347cadf7e7fa9547bc118eac",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-dxil-graphics.patch",
+      "version": "Source snapshot (0d98df4b545c)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "Apache-2.0 AND LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-dxil-graphics.patch",
+      "patchSHA256": "0d98df4b545c696f7c6fbaf2ac793c8c9820e4c4011f18b39ed28d3d21ef2026",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-format-queries.patch",
+      "version": "Source snapshot (8f6c16b29390)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-format-queries.patch",
+      "patchSHA256": "8f6c16b293903b1780c5fe9b61e624d87524941f16adf250d0251751d54d2a11",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-multisample-resolve.patch",
+      "version": "Source snapshot (6f8c67a93df0)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-multisample-resolve.patch",
+      "patchSHA256": "6f8c67a93df08b03e58de0fe59ac1c1893dbb84f010317d30ba5609e9304bb45",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-placed-resources.patch",
+      "version": "Source snapshot (d03ae1f6d17f)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-placed-resources.patch",
+      "patchSHA256": "d03ae1f6d17fc045b6fd931a611556dd9a1f3187e4627ca1248ef9b27754c86c",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-resource-allocation-info.patch",
+      "version": "Source snapshot (dd1e323c6f91)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-resource-allocation-info.patch",
+      "patchSHA256": "dd1e323c6f9182299c383ac0f5e9352a51ba5d30e37a357f0a70dfd7a01a3432",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-sampler-heaps.patch",
+      "version": "Source snapshot (04a2dced443b)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-sampler-heaps.patch",
+      "patchSHA256": "04a2dced443ba29f12a8d346b5b7f49d61d7803ef58778086c3f7109c8ab0005",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-texture-aliasing.patch",
+      "version": "Source snapshot (f52b2142b428)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-texture-aliasing.patch",
+      "patchSHA256": "f52b2142b4285a4a3ac0580071fcb884fff2ff046d397fe91995e0cb755d203f",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-texture-copy.patch",
+      "version": "Source snapshot (2f8f31f21672)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-texture-copy.patch",
+      "patchSHA256": "2f8f31f216724818f551588507f228b84e005368d6b4bf5073214b70baa05073",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-texture-discard.patch",
+      "version": "Source snapshot (40fb28c2fd44)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-texture-discard.patch",
+      "patchSHA256": "40fb28c2fd44b33f9465ce23f8d6cade6efd13137c03f62b35f0394509d6e97d",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-texture-staging.patch",
+      "version": "Source snapshot (f46c167a99cc)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-texture-staging.patch",
+      "patchSHA256": "f46c167a99cc2cd14eb2a987dbc4a6cf239adaf4727512b747c4b48361a5f67a",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-d3d12-typeless-resolve.patch",
+      "version": "Source snapshot (9c46769e524c)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-d3d12-typeless-resolve.patch",
+      "patchSHA256": "9c46769e524c0873016d27378d96fcaed3afad36ae1905f172ceec37c0a445b0",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-draw-bindings.patch",
+      "version": "Source snapshot (5fcc6e79a0ac)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-draw-bindings.patch",
+      "patchSHA256": "5fcc6e79a0ac904c61ca49e89480d20b97325686d08795f117c1111c4728ddbb",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-native-clear-view.patch",
+      "version": "Source snapshot (e0344b443c39)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-native-clear-view.patch",
+      "patchSHA256": "e0344b443c3972294e04c11c28bda002e20c8344c4491d03364c544c8dd6629d",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-native-d3d12.patch",
+      "version": "Source snapshot (ce97d328805f)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-native-d3d12.patch",
+      "patchSHA256": "ce97d328805f807e2f61d18adedab91b4aca0f021877814649141782f151cefa",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-native-draw-recording-fast-paths.patch",
+      "version": "Source snapshot (c1ff46c9cb42)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-native-draw-recording-fast-paths.patch",
+      "patchSHA256": "c1ff46c9cb42733b3f7678daa6de91b39cfac66b60155ff7aa7367ef7f0b0248",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-native-overwritten-color-passes.patch",
+      "version": "Source snapshot (ad1d50f38c05)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-native-overwritten-color-passes.patch",
+      "patchSHA256": "ad1d50f38c05666f46a9179d931aabf0294723d5dc903ff453e062d73ef95d7a",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-native-pass-scheduling.patch",
+      "version": "Source snapshot (54c09f23e7ce)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-native-pass-scheduling.patch",
+      "patchSHA256": "54c09f23e7ced841ed3f8a809152334353bca8dd11522bc754d2acae462f24eb",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-native-query-readback.patch",
+      "version": "Source snapshot (be732f16b367)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-native-query-readback.patch",
+      "patchSHA256": "be732f16b367d1624711728d0674ba652855311bd77c6a32197c8d3537d0c4e2",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-native-render-pass-setup.patch",
+      "version": "Source snapshot (c50e96d4535e)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-native-render-pass-setup.patch",
+      "patchSHA256": "c50e96d4535ee467671e14fd1266bf8580cd26acd696fbb7cdfa1f7e36967f9c",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-native-shader-cache-queue.patch",
+      "version": "Source snapshot (ec584cdbb68f)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-native-shader-cache-queue.patch",
+      "patchSHA256": "ec584cdbb68fc732ca487a52d51907f24d56d6c7cc946b051df9621a63643489",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-pass2-qos-cache-encoding.patch",
+      "version": "Source snapshot (1aede4677cfb)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-pass2-qos-cache-encoding.patch",
+      "patchSHA256": "1aede4677cfb82816da933338dabfb0af7234f78e71bb224f8a58db6c20b5457",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-pass3-qos-imp-dispatch.patch",
+      "version": "Source snapshot (baa57e58a78a)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-pass3-qos-imp-dispatch.patch",
+      "patchSHA256": "baa57e58a78aea7c0160b959edcf53a0c65503631c63d73c4a3eac6dd08cf0c8",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: dxmt-pass4-stability-perf.patch",
+      "version": "Source snapshot (881219cb3577)",
+      "sourceURL": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+      "license": "LGPL-2.1-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/dxmt-pass4-stability-perf.patch",
+      "patchSHA256": "881219cb357727135e3c089f6fbe1ceb3b1949be60b8dd2ebde1609913be5518",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/dxmt/tree/bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6",
+          "version": "bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: epoxy-macos-relocatable-angle.patch",
+      "version": "Source snapshot (e7abd1f2eade)",
+      "sourceURL": "https://github.com/utmapp/libepoxy/tree/bf98587477fe68d07b93319ece7b40e2eabe",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/epoxy-macos-relocatable-angle.patch",
+      "patchSHA256": "e7abd1f2eadee527cfefda03c1b38c36e01a14a9da03ca872e1a67e4f7143ffb",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/libepoxy/tree/bf98587477fe68d07b93319ece7b40e2eabe",
+          "version": "bf98587477fe68d07b93319ece7b40e2eabe"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: kosmickrisp-venus-memory-types.patch",
+      "version": "Source snapshot (2a083252a2f8)",
+      "sourceURL": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/kosmickrisp-venus-memory-types.patch",
+      "patchSHA256": "2a083252a2f8b3a787bdabc295eabad8e8c3c40e8d52b34734d7c730581a3e76",
+      "upstreamSources": [
+        {
+          "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+          "version": "26.3.1"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: mesa-venus-nonblocking-acquire.patch",
+      "version": "Source snapshot (da1b1891aaa4)",
+      "sourceURL": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/mesa-venus-nonblocking-acquire.patch",
+      "patchSHA256": "da1b1891aaa4f099d8737acd51d80301037bd95315e22d21d6a2d72c4a49f688",
+      "upstreamSources": [
+        {
+          "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+          "version": "26.3.1"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: mesa-windows-venus-fence-timer.patch",
+      "version": "Source snapshot (4f6a4e87c86f)",
+      "sourceURL": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/mesa-windows-venus-fence-timer.patch",
+      "patchSHA256": "4f6a4e87c86f4e5934d9c33654842703ddaee6f1adf987d281cd907451b7f0cc",
+      "upstreamSources": [
+        {
+          "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+          "version": "26.3.1"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: mesa-windows-wsi-direct-dib.patch",
+      "version": "Source snapshot (e7f5ccd90713)",
+      "sourceURL": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/mesa-windows-wsi-direct-dib.patch",
+      "patchSHA256": "e7f5ccd90713555fa0e80f620f29acaa01b194896511b98b2665c1dd88beb0ff",
+      "upstreamSources": [
+        {
+          "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+          "version": "26.3.1"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: metal-rgb10-sdr-scanout.patch",
+      "version": "Source snapshot (3c1a180bef94)",
+      "sourceURL": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+      "license": "GPL-2.0-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/metal-rgb10-sdr-scanout.patch",
+      "patchSHA256": "3c1a180bef948a00d70165cd9b54bca1e7a3fcf44f07c4d3473def5b1c553831",
+      "upstreamSources": [
+        {
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "version": "11.1.0"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: metal-scanout-prefetch.patch",
+      "version": "Source snapshot (81a02237c510)",
+      "sourceURL": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+      "license": "GPL-2.0-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/metal-scanout-prefetch.patch",
+      "patchSHA256": "81a02237c510a217ac8907a2ed9543a5e3498946577c1bd4fd7f4bf801242629",
+      "upstreamSources": [
+        {
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "version": "11.1.0"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: metal-shared-memory-scanout-copy.patch",
+      "version": "Source snapshot (cd89f7ab9087)",
+      "sourceURL": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+      "license": "GPL-2.0-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/metal-shared-memory-scanout-copy.patch",
+      "patchSHA256": "cd89f7ab9087827971429815dbd422556fe75291b5b64f7eea211d28b3bcc460",
+      "upstreamSources": [
+        {
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "version": "11.1.0"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: neptune-batched-ring-and-dispatch.patch",
+      "version": "Source snapshot (8db1f3aaac38)",
+      "sourceURL": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/neptune-batched-ring-and-dispatch.patch",
+      "patchSHA256": "8db1f3aaac38b62f3b5ba0d5df48d2c57f561ba0856df9bfe6d57fb7aaf5ef82",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: neptune-d3d12-native-abi.patch",
+      "version": "Source snapshot (216c63bf3d0b)",
+      "sourceURL": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/neptune-d3d12-native-abi.patch",
+      "patchSHA256": "216c63bf3d0b67cac54a32ffaeebf0fae46e33eb31a8535f208465a9582f0ca9",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: neptune-pass2-shared-attach-cond.patch",
+      "version": "Source snapshot (a401b3580d6d)",
+      "sourceURL": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/neptune-pass2-shared-attach-cond.patch",
+      "patchSHA256": "a401b3580d6d6d13b74ef1d62e1ad4f467fc76f536c01e389166c0b33ecce1fb",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: neptune-pass3-lookup-decode-qos-ipc.patch",
+      "version": "Source snapshot (a8c3245f4792)",
+      "sourceURL": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/neptune-pass3-lookup-decode-qos-ipc.patch",
+      "patchSHA256": "a8c3245f4792a49468a017ddbc5be74943b683638e45d5d563a7e2748b7ce273",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: neptune-pass4-stability-perf.patch",
+      "version": "Source snapshot (2b03620fd474)",
+      "sourceURL": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/neptune-pass4-stability-perf.patch",
+      "patchSHA256": "2b03620fd47417a5df65972513c986c97c30d07d08056e1394895ea6e4d51bda",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: neptune-rgb10-sdr-format.patch",
+      "version": "Source snapshot (541d9edec518)",
+      "sourceURL": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/neptune-rgb10-sdr-format.patch",
+      "patchSHA256": "541d9edec518a21ce38c6897e949c7bca646134058e2cd86ce4289f48e1a34f0",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: neptune-ring-command-dispatch.patch",
+      "version": "Source snapshot (6580828621a6)",
+      "sourceURL": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/neptune-ring-command-dispatch.patch",
+      "patchSHA256": "6580828621a62796e92cbdfb8e4c6e11d03d6f2264cf3c420a7f9d3cf03c565d",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: qemu-hvf-nested-el2-id.patch",
+      "version": "Source snapshot (4722b056a376)",
+      "sourceURL": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+      "license": "GPL-2.0-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/qemu-hvf-nested-el2-id.patch",
+      "patchSHA256": "4722b056a3764f0b0273ebfffa7e468894cf1444f737b03df2dc55ce4f7c8e53",
+      "upstreamSources": [
+        {
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "version": "11.1.0"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: qemu-metal-final-scanout.patch",
+      "version": "Source snapshot (f8ac77c77978)",
+      "sourceURL": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+      "license": "GPL-2.0-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/qemu-metal-final-scanout.patch",
+      "patchSHA256": "f8ac77c77978f397b03b1daf3a48d121cc0733a036f225282b86918fca6592f4",
+      "upstreamSources": [
+        {
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "version": "11.1.0"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: qemu-parallel-scanout-hid-hvf.patch",
+      "version": "Source snapshot (7d2e6ea04a87)",
+      "sourceURL": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+      "license": "GPL-2.0-or-later AND MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/qemu-parallel-scanout-hid-hvf.patch",
+      "patchSHA256": "7d2e6ea04a87ccb4a55cfdb7bc986c39390cd37b0f53b9fb3e08b2cd86121a65",
+      "upstreamSources": [
+        {
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "version": "11.1.0"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: qemu-pass2-egl-fence-scanout.patch",
+      "version": "Source snapshot (b69ab8e57ebb)",
+      "sourceURL": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+      "license": "GPL-2.0-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/qemu-pass2-egl-fence-scanout.patch",
+      "patchSHA256": "b69ab8e57ebba0798ee211df011e6562a69b47c90aad4d7d8cf266cd05b0c788",
+      "upstreamSources": [
+        {
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "version": "11.1.0"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: qemu-pass3-virtio-gpu-hvf-scanout.patch",
+      "version": "Source snapshot (f7fa59782194)",
+      "sourceURL": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+      "license": "GPL-2.0-only AND GPL-2.0-or-later",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/qemu-pass3-virtio-gpu-hvf-scanout.patch",
+      "patchSHA256": "f7fa597821940c2548a2960a61fb9184e0850c3bd13de4285b0aaaf6b7bbf879",
+      "upstreamSources": [
+        {
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "version": "11.1.0"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: qemu-pass4-secureboot-stability-perf.patch",
+      "version": "Source snapshot (cab0db4d33f3)",
+      "sourceURL": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+      "license": "GPL-2.0-or-later AND MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/qemu-pass4-secureboot-stability-perf.patch",
+      "patchSHA256": "cab0db4d33f3064d7b9f142e5d9ec05877fadcb1191db1274c75c9e34e668504",
+      "upstreamSources": [
+        {
+          "url": "https://gitlab.com/qemu-project/qemu/-/tree/v11.1.0",
+          "version": "11.1.0"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: venus-batched-ring-and-lockless-wait.patch",
+      "version": "Source snapshot (eed7bbaf4696)",
+      "sourceURL": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/venus-batched-ring-and-lockless-wait.patch",
+      "patchSHA256": "eed7bbaf4696e2e5487ef166ca0a9ca8cfa9ac9d665bec767c4b0d5052e8477c",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: venus-macos-bundled-loader.patch",
+      "version": "Source snapshot (542753faf305)",
+      "sourceURL": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/venus-macos-bundled-loader.patch",
+      "patchSHA256": "542753faf305e304e7d846bcf11114d393c3daf5e26be6946f2cc1474ebc2aff",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226"
+        }
+      ]
+    },
+    {
+      "name": "Redistributed source patch: virglrenderer-pass2-sync-thread-qos.patch",
+      "version": "Source snapshot (9daf5ed4cd6a)",
+      "sourceURL": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+      "license": "MIT",
+      "modifications": "Downstream changes to the targets recorded in the patch license map.",
+      "scope": "redistributed-source-patch",
+      "redistributed": true,
+      "obligations": "Preserve the upstream copyright notices and applicable license texts.",
+      "patchPath": "Backends/Qemu/patches/virglrenderer-pass2-sync-thread-qos.patch",
+      "patchSHA256": "9daf5ed4cd6abb48158de21a36744089eed405987a1e7dfaeb1ef387ee14c960",
+      "upstreamSources": [
+        {
+          "url": "https://github.com/utmapp/virglrenderer/tree/482f9d8b8c2d2288efa10a027116216909d2c226",
+          "version": "482f9d8b8c2d2288efa10a027116216909d2c226"
+        }
+      ]
     }
   ]
 }

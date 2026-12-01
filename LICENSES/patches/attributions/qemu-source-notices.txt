@@ -469,3 +469,69 @@ License basis: Complete permission/copyright notice in retained source header
  * THE SOFTWARE.
  */
 
+
+qemu:accel/hvf/hvf-accel-ops.c
+ * Copyright 2008 IBM Corporation
+ * Copyright 2011 Intel Corporation
+ * Copyright 2016 Veertu, Inc.
+ * Copyright 2017 The Android Open Source Project
+ * Parts Copyright (c) 2011 NetApp, Inc.
+ * 1. Redistributions of source code must retain the above copyright
+ * 2. Redistributions in binary form must reproduce the above copyright
+
+qemu:audio/coreaudio.m
+ * Copyright (c) 2005 Mike Kronenberg
+ * The above copyright notice and this permission notice shall be included in
+ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+
+qemu:hw/display/virtio-gpu-rutabaga.c
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+qemu:hw/display/virtio-gpu-virgl.c
+ * Copyright Red Hat, Inc. 2013-2014
+
+qemu:hw/display/virtio-gpu.c
+ * Copyright Red Hat, Inc. 2013-2014
+
+qemu:hw/uefi/var-service-auth.c
+ * SPDX-License-Identifier: GPL-2.0-or-later
+
+qemu:hw/uefi/var-service-json.c
+ * SPDX-License-Identifier: GPL-2.0-or-later
+
+qemu:hw/uefi/var-service-pkcs7.c
+ * SPDX-License-Identifier: GPL-2.0-or-later
+
+qemu:hw/uefi/var-service-siglist.c
+ * SPDX-License-Identifier: GPL-2.0-or-later
+
+qemu:hw/uefi/var-service-vars.c
+ * SPDX-License-Identifier: GPL-2.0-or-later
+
+qemu:hw/usb/dev-hid.c
+ * Copyright (c) 2005 Fabrice Bellard
+ * Copyright (c) 2007 OpenMoko, Inc.  (andrew@openedhand.com)
+ * The above copyright notice and this permission notice shall be included in
+ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+
+qemu:include/hw/uefi/var-service.h
+ * SPDX-License-Identifier: GPL-2.0-or-later
+
+qemu:include/hw/virtio/virtio-gpu.h
+ * Copyright Red Hat, Inc. 2013-2014
+
+qemu:target/arm/hvf/hvf.c
+ * Copyright 2020 Alexander Graf <agraf@csgraf.de>
+ * Copyright 2020 Google LLC
+
+qemu:ui/mvo-metal-readback.h
+/* SPDX-License-Identifier: GPL-2.0-or-later
+
+qemu:ui/mvo-metal-readback.m
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+qemu:ui/mvo-metal-swizzle.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+qemu:ui/mvo-shared-frame.c
+/* SPDX-License-Identifier: GPL-2.0-or-later */

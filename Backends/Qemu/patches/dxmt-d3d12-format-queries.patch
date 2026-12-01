@@ -1,0 +1,70 @@
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -153,10 +153,59 @@
+       out->IsolatedMMU = FALSE;
+       return S_OK;
+     }
++#ifdef DXMT_NATIVE
++    case D3D12_FEATURE_FORMAT_INFO: {
++      if (DataSize != sizeof(D3D12_FEATURE_DATA_FORMAT_INFO))
++        return E_INVALIDARG;
++      auto *out = static_cast<D3D12_FEATURE_DATA_FORMAT_INFO *>(pFeatureData);
++      out->PlaneCount = 0;
++      MTL_DXGI_FORMAT_DESC format{};
++      if (out->Format != DXGI_FORMAT_UNKNOWN && FAILED(MTLQueryDXGIFormat(metal, out->Format, format)))
++        return E_INVALIDARG;
++      switch (out->Format) {
++      case DXGI_FORMAT_R32G8X24_TYPELESS:
++      case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
++      case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
++      case DXGI_FORMAT_X32_TYPELESS_G8X24_UINT:
++      case DXGI_FORMAT_R24G8_TYPELESS:
++      case DXGI_FORMAT_D24_UNORM_S8_UINT:
++      case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
++      case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
++        out->PlaneCount = 2;
++        break;
++      default:
++        out->PlaneCount = 1;
++        break;
++      }
++      return S_OK;
++    }
++#endif
+     case D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS: {
+       if (DataSize != sizeof(D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS))
+         return E_INVALIDARG;
+       auto *out = reinterpret_cast<D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS *>(pFeatureData);
++#ifdef DXMT_NATIVE
++      out->NumQualityLevels = 0;
++      if (out->Flags & ~D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_TILED_RESOURCE)
++        return E_INVALIDARG;
++      if (!out->SampleCount)
++        return E_FAIL;
++      if (out->Format == DXGI_FORMAT_UNKNOWN || out->Flags == D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_TILED_RESOURCE)
++        return S_OK;
++      MTL_DXGI_FORMAT_DESC format{};
++      if (FAILED(MTLQueryDXGIFormat(metal, out->Format, format)) || !format.PixelFormat)
++        return E_FAIL;
++      if (out->SampleCount == 1) {
++        out->NumQualityLevels = 1;
++        return S_OK;
++      }
++      const auto it = format_inspector_.textureCapabilities.find(format.PixelFormat);
++      if (out->SampleCount <= UINT8_MAX && it != format_inspector_.textureCapabilities.end() &&
++          any_bit_set(it->second & FormatCapability::MSAA) &&
++          metal.supportsTextureSampleCount(static_cast<uint8_t>(out->SampleCount)))
++        out->NumQualityLevels = 1;
++      return S_OK;
++#else
+ 
+       if (out->SampleCount == 0) {
+         out->Flags = D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
+@@ -180,6 +229,7 @@
+         return E_FAIL;
+       }
+       return S_OK;
++#endif
+     }
+     case D3D12_FEATURE_ROOT_SIGNATURE: {
+       if (DataSize != sizeof(D3D12_FEATURE_DATA_ROOT_SIGNATURE))

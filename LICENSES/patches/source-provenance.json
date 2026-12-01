@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "auditDate": "2026-11-17",
-  "scope": "Exact license copies and source-header attribution for 31 downstream patch files. Source inventory.",
+  "scope": "Upstream license copies and source-header attribution for the downstream patch inventory.",
   "licenseCopies": [
     {
       "path": "licenses/QEMU-LICENSE.txt",
@@ -81,6 +81,15 @@
       "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
       "retainedSource": "LICENSE",
       "copyMethod": "exact bytes; applies to original Apache-licensed helper additions, not upstream files"
+    },
+    {
+      "path": "licenses/ANGLE-BSD-3-Clause.txt",
+      "bytes": 1643,
+      "sha256": "bf4da21bd20bcfb5b60b7ecc67fa864a79be049e21d6178076887f178dd6c71a",
+      "retainedSource": "https://github.com/utmapp/WebKit/tree/ed78ab6e1a37f4f11583a0bd038f22ec91f3ff10/Source/ThirdParty/ANGLE/LICENSE",
+      "upstreamFamily": "angle",
+      "upstreamVersion": "ed78ab6e1a37f4f11583a0bd038f22ec91f3ff10",
+      "copyMethod": "exact bytes, no normalization"
     }
   ],
   "retainedSourceRecords": [

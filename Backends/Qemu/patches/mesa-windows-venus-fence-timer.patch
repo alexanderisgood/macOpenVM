@@ -1,0 +1,95 @@
+--- a/src/virtio/vulkan/vn_common.c
++++ b/src/virtio/vulkan/vn_common.c
+@@ -11,6 +11,13 @@
+ #include "vn_common.h"
+ 
+ #include <stdarg.h>
++
++#if DETECT_OS_WINDOWS
++#include <windows.h>
++#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
++#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
++#endif
++#endif
+ 
+ #include "util/log.h"
+ #include "util/os_misc.h"
+@@ -157,6 +164,10 @@
+ void
+ vn_relax_fini(struct vn_relax_state *state)
+ {
++#if DETECT_OS_WINDOWS
++   if (state->win32_timer && state->win32_timer != INVALID_HANDLE_VALUE)
++      CloseHandle(state->win32_timer);
++#endif
+    vn_watchdog_release(&state->instance->ring.watchdog);
+ }
+ 
+@@ -243,8 +254,39 @@
+       .iter = 0,
+       .profile = vn_relax_get_profile(reason),
+       .reason_str = vn_relax_reason_string(reason),
++#if DETECT_OS_WINDOWS
++      .use_win32_fence_timer = reason == VN_RELAX_REASON_FENCE,
++#endif
+    };
+ }
++
++#if DETECT_OS_WINDOWS
++static bool
++vn_relax_sleep_fence_win32(struct vn_relax_state *state, uint32_t usecs)
++{
++   /* Keep the existing backoff and use a short relative timer only for fence
++    * polls. Sleep rounds these waits to milliseconds and to the process's
++    * timer resolution. Reuse one timer until this fence wait finishes. */
++   if (!state->win32_timer) {
++      state->win32_timer = CreateWaitableTimerExW(
++         NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
++         TIMER_MODIFY_STATE | SYNCHRONIZE);
++      if (!state->win32_timer)
++         state->win32_timer = INVALID_HANDLE_VALUE;
++   }
++   if (state->win32_timer == INVALID_HANDLE_VALUE)
++      return false;
++
++   const LARGE_INTEGER deadline = { .QuadPart = -(int64_t)usecs * 10 };
++   if (SetWaitableTimer(state->win32_timer, &deadline, 0, NULL, NULL, FALSE) &&
++       WaitForSingleObject(state->win32_timer, INFINITE) == WAIT_OBJECT_0)
++      return true;
++
++   CloseHandle(state->win32_timer);
++   state->win32_timer = INVALID_HANDLE_VALUE;
++   return false;
++}
++#endif
+ 
+ void
+ vn_relax(struct vn_relax_state *state)
+@@ -291,7 +333,13 @@
+    }
+ 
+    const uint32_t shift = util_last_bit(*iter) - busy_wait_order - 1;
+-   os_time_sleep(base_sleep_us << shift);
++   const uint32_t delay = base_sleep_us << shift;
++#if DETECT_OS_WINDOWS
++   if (state->use_win32_fence_timer && delay < 1000 &&
++       vn_relax_sleep_fence_win32(state, delay))
++      return;
++#endif
++   os_time_sleep(delay);
+ }
+ 
+ struct vn_ring *
+--- a/src/virtio/vulkan/vn_common.h
++++ b/src/virtio/vulkan/vn_common.h
+@@ -274,6 +274,10 @@
+    uint32_t iter;
+    const struct vn_relax_profile profile;
+    const char *reason_str;
++#if DETECT_OS_WINDOWS
++   void *win32_timer;
++   bool use_win32_fence_timer;
++#endif
+ };
+ 
+ /* TLS ring

@@ -1,0 +1,269 @@
+--- a/src/d3d12/d3d12_descriptor_heap.hpp
++++ b/src/d3d12/d3d12_descriptor_heap.hpp
+@@ -96,6 +96,8 @@
+ 
+ class MTLD3D12SamplerDescriptorHeap : public ID3D12DescriptorHeap {
+ public:
++  virtual HRESULT WriteSampler(UINT index, const D3D12_SAMPLER_DESC &description) = 0;
++  virtual HRESULT CopyFrom(UINT destination, const MTLD3D12SamplerDescriptorHeap *source, UINT first, UINT count) = 0;
+ };
+ 
+ struct MTL_RENDER_TARGET_DESC {
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -304,6 +304,17 @@
+   //
+ }
+ 
++inline std::tuple<MTLD3D12SamplerDescriptorHeap *, UINT>
++GetSamplerDescriptorHeap(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
++#ifdef DXMT_USE_EMBEDDED_HEAP_POINTER
++  EMBEDDED_DESCRIPTOR_HANDLE descriptor(handle);
++  auto *heap = descriptor.extract<ID3D12DescriptorHeap>();
++  if (heap && heap->GetDesc().Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER)
++    return {static_cast<MTLD3D12SamplerDescriptorHeap *>(heap), UINT(descriptor.Descriptor)};
++#endif
++  return {};
++}
++
+ template <typename VIEW_DESC>
+ HRESULT ExtractEntireResourceViewDescription(const D3D12_RESOURCE_DESC &ResourceDesc, VIEW_DESC *pViewDescOut);
+ 
+--- a/src/d3d12/d3d12_descriptor_heap.cpp
++++ b/src/d3d12/d3d12_descriptor_heap.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include "d3d12_device.hpp"
+ #include "d3d12_descriptor_heap.hpp"
++#include "dxmt_sampler.hpp"
+ #include "d3d12_pageable.hpp"
+ #include "com/com_pointer.hpp"
+ #include "log/log.hpp"
+@@ -274,7 +275,28 @@
+ 
+ class MTLD3D12SamplerDescriptorHeapImpl : public MTLD3D12Pageable<MTLD3D12SamplerDescriptorHeap> {
+ 
+-  D3D12_DESCRIPTOR_HEAP_DESC desc_;
++  struct GPUSamplerDescriptor {
++    uint64_t sampler = 0;
++    uint64_t cubeSampler = 0;
++    uint64_t lodBias = 0;
++    uint64_t padding = 0;
++  };
++  static_assert(sizeof(GPUSamplerDescriptor) == 32);
++
++  D3D12_DESCRIPTOR_HEAP_DESC desc_{};
++  std::vector<Rc<Sampler>> samplers_;
++  Rc<Buffer> argumentBuffer_;
++  GPUSamplerDescriptor *mappedDescriptors_ = nullptr;
++
++  void StoreSampler(UINT index, const Rc<Sampler> &sampler) {
++    samplers_[index] = sampler;
++    if (mappedDescriptors_) {
++      mappedDescriptors_[index] = sampler
++          ? GPUSamplerDescriptor{sampler->sampler_state_handle, sampler->sampler_state_cube_handle,
++                                 std::bit_cast<uint32_t>(sampler->lod_bias), 0}
++          : GPUSamplerDescriptor{};
++    }
++  }
+ 
+ public:
+   MTLD3D12SamplerDescriptorHeapImpl(MTLD3D12Device *pDevice) :
+@@ -282,20 +304,74 @@
+ 
+   HRESULT
+   Initialize(const D3D12_DESCRIPTOR_HEAP_DESC *pDesc) {
+-    if (!pDesc)
++    if (!pDesc || pDesc->Type != D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER || !pDesc->NumDescriptors ||
++        (pDesc->Flags != D3D12_DESCRIPTOR_HEAP_FLAG_NONE && pDesc->Flags != D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE))
++      return E_INVALIDARG;
++    const bool shaderVisible = pDesc->Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
++    constexpr UINT maxVisibleSamplers = 2048;
++    if (shaderVisible && pDesc->NumDescriptors > maxVisibleSamplers)
+       return E_INVALIDARG;
+     desc_ = *pDesc;
+-    switch (pDesc->Type) {
+-    case D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER: {
+-      break;
+-    }
+-    default:
+-      return E_INVALIDARG;
+-    }
+-    return S_OK;
+-  };
+-
+-  ~MTLD3D12SamplerDescriptorHeapImpl() {}
++    samplers_.resize(desc_.NumDescriptors);
++    if (!shaderVisible)
++      return S_OK;
++
++    Rc<Buffer> buffer = new Buffer(samplers_.size() * sizeof(GPUSamplerDescriptor), device_->GetMTLDevice());
++    auto allocation = buffer->allocate({});
++    auto *mapped = static_cast<GPUSamplerDescriptor *>(allocation->mappedMemory(0));
++    if (!mapped || !allocation->gpuAddress())
++      return E_OUTOFMEMORY;
++    std::fill_n(mapped, samplers_.size(), GPUSamplerDescriptor{});
++    device_->RegisterResidencyAndVA(allocation.ptr());
++    buffer->rename(std::move(allocation));
++    argumentBuffer_ = std::move(buffer);
++    mappedDescriptors_ = mapped;
++    return S_OK;
++  }
++
++  ~MTLD3D12SamplerDescriptorHeapImpl() {
++    if (argumentBuffer_)
++      device_->UnregisterResidencyAndVA(argumentBuffer_->current());
++  }
++
++  HRESULT WriteSampler(UINT index, const D3D12_SAMPLER_DESC &description) override {
++    if (index >= samplers_.size())
++      return E_INVALIDARG;
++    const auto reduction = D3D12_DECODE_FILTER_REDUCTION(description.Filter);
++    if (reduction == D3D12_FILTER_REDUCTION_TYPE_MINIMUM || reduction == D3D12_FILTER_REDUCTION_TYPE_MAXIMUM)
++      return E_NOTIMPL;
++    if (description.AddressU == D3D12_TEXTURE_ADDRESS_MODE_BORDER ||
++        description.AddressV == D3D12_TEXTURE_ADDRESS_MODE_BORDER ||
++        description.AddressW == D3D12_TEXTURE_ADDRESS_MODE_BORDER) {
++      const auto &color = description.BorderColor;
++      const bool black = color[0] == 0 && color[1] == 0 && color[2] == 0 && (color[3] == 0 || color[3] == 1);
++      const bool white = color[0] == 1 && color[1] == 1 && color[2] == 1 && color[3] == 1;
++      if (!black && !white)
++        return E_NOTIMPL;
++    }
++    WMTSamplerInfo info{};
++    PopulateWMTSamplerInfo(device_->GetMTLDevice(), info, description);
++    auto sampler = Sampler::createSampler(device_->GetMTLDevice(), info, description.MipLODBias);
++    if (!sampler)
++      return E_FAIL;
++    StoreSampler(index, sampler);
++    return S_OK;
++  }
++
++  HRESULT CopyFrom(UINT destination, const MTLD3D12SamplerDescriptorHeap *source, UINT first, UINT count) override {
++    auto *origin = static_cast<const MTLD3D12SamplerDescriptorHeapImpl *>(source);
++    if (!origin || origin->mappedDescriptors_ || destination > samplers_.size() || first > origin->samplers_.size() ||
++        count > samplers_.size() - destination || count > origin->samplers_.size() - first)
++      return E_INVALIDARG;
++    if (origin == this && destination > first) {
++      for (UINT index = count; index > 0; --index)
++        StoreSampler(destination + index - 1, origin->samplers_[first + index - 1]);
++    } else {
++      for (UINT index = 0; index < count; ++index)
++        StoreSampler(destination + index, origin->samplers_[first + index]);
++    }
++    return S_OK;
++  }
+ 
+   HRESULT
+   STDMETHODCALLTYPE
+@@ -334,12 +410,20 @@
+ #ifdef DXMT_NATIVE
+   D3D12_CPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE
+   GetCPUDescriptorHandleForHeapStart() override {
++#ifdef DXMT_USE_EMBEDDED_HEAP_POINTER
++    return D3D12_CPU_DESCRIPTOR_HANDLE(EMBEDDED_DESCRIPTOR_HANDLE(this, 0));
++#else
+     return {};
++#endif
+   }
+ #else
+   virtual D3D12_CPU_DESCRIPTOR_HANDLE *STDMETHODCALLTYPE
+   GetCPUDescriptorHandleForHeapStart(D3D12_CPU_DESCRIPTOR_HANDLE *__ret) {
++#ifdef DXMT_USE_EMBEDDED_HEAP_POINTER
++    *__ret = D3D12_CPU_DESCRIPTOR_HANDLE(EMBEDDED_DESCRIPTOR_HANDLE(this, 0));
++#else
+     *__ret = {};
++#endif
+     return __ret;
+   }
+ #endif
+@@ -347,12 +431,12 @@
+ #ifdef DXMT_NATIVE
+   D3D12_GPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE
+   GetGPUDescriptorHandleForHeapStart() override {
+-    return {0};
++    return {argumentBuffer_ ? argumentBuffer_->current()->gpuAddress() : 0};
+   }
+ #else
+   virtual D3D12_GPU_DESCRIPTOR_HANDLE *STDMETHODCALLTYPE
+   GetGPUDescriptorHandleForHeapStart(D3D12_GPU_DESCRIPTOR_HANDLE *__ret) {
+-    __ret->ptr = 0;
++    __ret->ptr = argumentBuffer_ ? argumentBuffer_->current()->gpuAddress() : 0;
+     return __ret;
+   }
+ #endif
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -312,7 +312,14 @@
+   };
+ 
+   void STDMETHODCALLTYPE CreateSampler(const D3D12_SAMPLER_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) {
+-    IMPLEMENT_ME
++    if (!pDesc || !Descriptor.ptr)
++      return;
++    auto [heap, index] = GetSamplerDescriptorHeap(Descriptor);
++    if (heap) {
++      const auto result = heap->WriteSampler(index, *pDesc);
++      if (FAILED(result))
++        WARN("Could not write Direct3D 12 sampler descriptor (", result, ")");
++    }
+   };
+ 
+   void STDMETHODCALLTYPE CopyDescriptors(
+@@ -321,7 +328,8 @@
+       const D3D12_CPU_DESCRIPTOR_HANDLE *SrcDescriptorRangeOffsets, const UINT *SrcDescriptorRangeSizes,
+       D3D12_DESCRIPTOR_HEAP_TYPE DescriptorHeapType
+   ) {
+-    if (DescriptorHeapType != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV || !DstDescriptorRangeOffsets ||
++    if ((DescriptorHeapType != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV &&
++         DescriptorHeapType != D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) || !DstDescriptorRangeOffsets ||
+         !SrcDescriptorRangeOffsets)
+       return;
+     const auto rangeSize = [](const UINT *sizes, UINT index) { return sizes ? sizes[index] : 1u; };
+@@ -340,7 +348,7 @@
+       const UINT count = std::min(remainingDestination, remainingSource);
+       if (count && FAILED(CopyShaderDescriptors(
+           count, DstDescriptorRangeOffsets[destinationRange], destinationOffset,
+-          SrcDescriptorRangeOffsets[sourceRange], sourceOffset)))
++          SrcDescriptorRangeOffsets[sourceRange], sourceOffset, DescriptorHeapType)))
+         return;
+       destinationOffset += count;
+       sourceOffset += count;
+@@ -359,21 +367,30 @@
+       UINT DescriptorCount, const D3D12_CPU_DESCRIPTOR_HANDLE DstDescriptorRangeOffset,
+       const D3D12_CPU_DESCRIPTOR_HANDLE SrcDescriptorRangeOffset, D3D12_DESCRIPTOR_HEAP_TYPE DescriptorHeapType
+   ) {
+-    if (DescriptorHeapType == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && DescriptorCount)
+-      CopyShaderDescriptors(DescriptorCount, DstDescriptorRangeOffset, 0, SrcDescriptorRangeOffset, 0);
++    if ((DescriptorHeapType == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ||
++         DescriptorHeapType == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) && DescriptorCount)
++      CopyShaderDescriptors(DescriptorCount, DstDescriptorRangeOffset, 0, SrcDescriptorRangeOffset, 0, DescriptorHeapType);
+   };
+ 
+   HRESULT
+   CopyShaderDescriptors(UINT count, D3D12_CPU_DESCRIPTOR_HANDLE destination, UINT destinationOffset,
+-                        D3D12_CPU_DESCRIPTOR_HANDLE source, UINT sourceOffset) {
++                        D3D12_CPU_DESCRIPTOR_HANDLE source, UINT sourceOffset, D3D12_DESCRIPTOR_HEAP_TYPE type) {
+     if (!destination.ptr || !source.ptr)
+       return E_INVALIDARG;
++    auto copy = [&](auto *dst, UINT dstIndex, auto *src, UINT srcIndex) {
++      if (!dst || !src || destinationOffset > std::numeric_limits<UINT>::max() - dstIndex ||
++          sourceOffset > std::numeric_limits<UINT>::max() - srcIndex)
++        return E_INVALIDARG;
++      return dst->CopyFrom(dstIndex + destinationOffset, src, srcIndex + sourceOffset, count);
++    };
++    if (type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) {
++      auto [dst, dstIndex] = GetSamplerDescriptorHeap(destination);
++      auto [src, srcIndex] = GetSamplerDescriptorHeap(source);
++      return copy(dst, dstIndex, src, srcIndex);
++    }
+     auto [dst, dstIndex] = GetShaderVisibleDescriptorHeap(this, destination);
+     auto [src, srcIndex] = GetShaderVisibleDescriptorHeap(this, source);
+-    if (destinationOffset > std::numeric_limits<UINT>::max() - dstIndex ||
+-        sourceOffset > std::numeric_limits<UINT>::max() - srcIndex)
+-      return E_INVALIDARG;
+-    return dst->CopyFrom(dstIndex + destinationOffset, src, srcIndex + sourceOffset, count);
++    return copy(dst, dstIndex, src, srcIndex);
+   }
+ 
+ #ifdef DXMT_NATIVE
